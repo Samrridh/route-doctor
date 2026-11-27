@@ -1,14 +1,28 @@
+![RouteDoctor on Windows showing Cloudflare WARP connected, Wi‑Fi active, and the Windows routing inspector](docs/routedoctor-live.webp)
+
 # <img src="public/route-doctor.svg" width="32" alt="" /> RouteDoctor
 
-A Windows network explorer that shows which VPN services are running, what routes and DNS settings are configured, and which route Windows selects for a destination.
+**See which route Windows picks for a destination and what changes when you connect a VPN.**
 
-## Try it
+RouteDoctor brings Windows routing, DNS, Cloudflare WARP, and NetBird into one read-only network explorer. Inspect a hostname, IP address, or URL to see the selected interface and matching route. Pin a result before changing your setup, then compare the same destination afterward.
 
-Run `npm ci` and `npm run dev` to open the browser demo. In **Sample setup**, choose **WARP before and after**. Select **Inspect destination** to see how WARP takes over the route to `1.0.0.1` while Wi-Fi keeps the default route and NetBird stays connected. Open **Changes** to compare the selected interface, DNS configuration, and TCP result side by side. Use **Reports → Export report** to download a redacted copy, then open it with **Reports → Open report**. File contents stay in the browser.
+[Download for Windows](../../releases/latest) · [Run from source](#run-from-source) · [Contributing](CONTRIBUTING.md)
+
+## What you can do
+
+- **See the connected network.** The graph surfaces active network links and connected VPNs. Open **Show more** for disconnected Ethernet, WSL, and other secondary adapters.
+- **Explain a route.** See the selected interface, matching prefix, alternate routes, and available WARP split-tunnel evidence. Run a separate TCP test when you need to check reachability.
+- **Compare and share.** Pin a before snapshot, compare it after a change, and export a redacted report that someone else can open in the browser demo.
+
+## Try the WARP example
+
+In **Sample setup**, choose **WARP before and after** and select **Inspect destination**. The sample shows Windows choosing WARP for `1.0.0.1` while Wi‑Fi keeps the default route and NetBird stays connected. Open **Changes** to compare both observations side by side.
 
 The sample selector also includes overlapping subnets, a more-specific NetBird route, and a DNS policy change.
 
-Run from source with Node.js 24, npm, stable Rust, Microsoft C++ Build Tools, and WebView2 on Windows 11 x64. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+## Run from source
+
+The desktop app targets Windows 11 x64 and uses Node.js 24, npm, stable Rust, Microsoft C++ Build Tools, and WebView2. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ```powershell
 npm ci
