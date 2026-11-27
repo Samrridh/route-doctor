@@ -5,12 +5,13 @@
     snapshot: Snapshot; inspection: Inspection | null; selected: string; onselect: (id: string) => void;
   } = $props();
 
-  let adapters = $derived(snapshot.adapters.filter((a) => a.kind !== 'Loopback' && (
-    a.up || snapshot.components.some((c) => c.interfaces.includes(a.index))
-  )));
+  let adapters = $derived(snapshot.adapters.filter((a) => a.up && a.kind !== 'Loopback'));
+  let clients = $derived(snapshot.components.filter((c) => c.status === 'Connected'));
+  let offlineAdapters = $derived(snapshot.adapters.filter((a) => !a.up));
+  let offlineClients = $derived(snapshot.components.filter((c) => c.status !== 'Connected'));
   let selectedRoutes = $derived(new Set(inspection?.addresses.flatMap((result) => result.selected ? [result.selected.interfaceIndex] : [])));
-  let rows = $derived(Math.max(2, snapshot.components.length + 1, adapters.length));
-  let mapHeight = $derived(Math.max(350, rows * 86 + 72));
+  let rows = $derived(Math.max(2, clients.length, adapters.length));
+  let mapHeight = $derived(Math.max(244, rows * 86 + 55));
   const py = (index: number) => 96 + index * 86;
   const edge = (x1: number, y1: number, x2: number, y2: number) =>
     'M ' + x1 + ' ' + y1 + ' H ' + ((x1 + x2) / 2) + ' V ' + y2 + ' H ' + x2;
@@ -26,8 +27,8 @@
     <div class="map" style:height={mapHeight + 'px'}>
       <svg width="100%" height="100%" viewBox={'0 0 690 ' + mapHeight} preserveAspectRatio="none" aria-hidden="true">
         {#each adapters as adapter, i (adapter.index)}
-          {#if snapshot.routes.some((route) => route.interfaceIndex === adapter.index)}
-            <path class:chosen={selectedRoutes.has(adapter.index)} d={systemEdge(py(0), py(i) - 13)} />
+          {#if !selectedRoutes.has(adapter.index) && snapshot.routes.some((route) => route.interfaceIndex === adapter.index)}
+            <path d={systemEdge(py(0), py(i) - 13)} />
           {/if}
         {/each}
         {#each snapshot.resolvers.filter((r, i, all) => all.findIndex((a) => a.interfaceIndex === r.interfaceIndex) === i) as resolver (resolver.interfaceIndex)}
@@ -36,13 +37,18 @@
             <path class="dns-line" d={systemEdge(py(1), py(idx) + 13, true)} />
           {/if}
         {/each}
-        {#each snapshot.components as component, i (component.id)}
+        {#each clients as component, i (component.id)}
           {#each component.interfaces as idx (idx)}
             {@const j = adapters.findIndex((a) => a.index === idx)}
             {#if j >= 0}
               <path class="association" d={edge(442, py(i), 501, py(j))} />
             {/if}
           {/each}
+        {/each}
+        {#each adapters as adapter, i (adapter.index)}
+          {#if selectedRoutes.has(adapter.index)}
+            <path class="chosen" d={systemEdge(py(0), py(i) - 13)} />
+          {/if}
         {/each}
       </svg>
       <div class="column system">
@@ -56,13 +62,13 @@
       </div>
       <div class="column clients">
         <span class="column-label">NETWORK SOFTWARE</span>
-        {#each snapshot.components as component (component.id)}
+        {#each clients as component (component.id)}
           <button class:active={selected === component.id} onclick={() => onselect(component.id)}>
             <span class="node-icon">{component.id === 'netbird' ? '◇' : '◈'}</span>
-            <span><b>{component.name}</b><small><i class:green={component.service === 'Running'}></i>{component.service === 'Running' ? 'Background service' : component.service}</small></span>
+            <span><b>{component.name}</b><small><i class="green"></i>{component.mode ?? 'Connected'}</small></span>
           </button>
         {:else}
-          <p class="empty-column">No supported clients detected</p>
+          <p class="empty-column">No connected VPN clients</p>
         {/each}
       </div>
       <div class="column interfaces">
@@ -84,6 +90,23 @@
     <span><i class="association-key"></i> Adapter association</span>
     {#if inspection}<span><i class="selected-key"></i> Route lookup</span>{/if}
   </div>
+  {#if offlineAdapters.length || offlineClients.length}
+    <section class="offline" aria-label="Disconnected and unconfirmed">
+      <h3>Disconnected and unconfirmed</h3>
+      <div class="offline-list">
+        {#each offlineAdapters as adapter (adapter.index)}
+          <button class:active={selected === 'if-' + adapter.index} onclick={() => onselect('if-' + adapter.index)}>
+            <span><b>{adapter.name}</b><small>Interface down</small></span>
+          </button>
+        {/each}
+        {#each offlineClients as component (component.id)}
+          <button class:active={selected === component.id} onclick={() => onselect(component.id)}>
+            <span><b>{component.name}</b><small>{component.status === 'Unknown' ? 'Connection unconfirmed' : component.status}{component.service === 'Running' ? ' · Service running' : ''}</small></span>
+          </button>
+        {/each}
+      </div>
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -107,7 +130,6 @@
   b { font-size: 12px; }
   small { color: var(--muted); font-size: 10px; margin-top: 4px; }
   .node-icon { flex: 0 0 28px; text-align:center; color: var(--text); background: var(--subtle); border-radius: 5px; padding:5px 0; }
-  small i { display: none; }
   small i.green { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--green); margin: 0 4px 2px 0; }
   .empty-column { color: var(--muted); font-size: 12px; margin: 13px 0; }
   .legend { display:flex; flex-wrap:wrap; gap: 10px 18px; border-top: 1px solid var(--border); padding: 12px 16px; color: var(--muted); font-size: 11px; }
@@ -116,4 +138,8 @@
   .legend i.dns { border-top: 2px dotted var(--blue); }
   .legend i.association-key { border-top: 2px dashed var(--muted); }
   .legend i.selected-key { border-color: var(--green); }
+  .offline { border-top: 1px solid var(--border); padding: 12px 16px 16px; }
+  .offline h3 { margin: 0 0 8px; color: var(--muted); }
+  .offline-list { display: flex; flex-wrap: wrap; gap: 7px; max-height: 155px; overflow: auto; padding: 2px; }
+  .offline button { height: auto; min-height: 41px; max-width: 100%; padding: 5px 9px; }
 </style>

@@ -10,6 +10,7 @@ A Windows desktop map for inspecting background VPN services, local route decisi
 - The browser demo includes three simulated cases. Try an overlapping subnet, a more-specific route, and a split DNS change.
 - The session timeline requires evidence from both observations before reporting a configuration change, so a collector failure does not appear as a removed route.
 - Pin a baseline before reproducing a problem. Route and DNS differences and comparable destination tests stay with the report when saved or shared.
+- The main map shows connected clients and interfaces with an active link. Disconnected and unconfirmed items remain inspectable below it. Refresh also updates the last inspected destination's Windows route.
 
 The Windows x64 installer is unsigned. The browser demo is a static site served from the contents of the demo ZIP.
 

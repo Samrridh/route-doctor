@@ -49,6 +49,18 @@ export function overlappingRoutes(item: AddressResult) {
   return item.alternatives.filter((route) => route.interfaceIndex !== selected.interfaceIndex && !route.prefix.endsWith('/0'));
 }
 
+export function inspectionChanged(before: Inspection, after: Inspection) {
+  if (before.host !== after.host || before.port !== after.port) return false;
+  const signature = (data: Inspection) => JSON.stringify([data.dnsError, data.truncated,
+    data.addresses.map(({ address, selected, source, lookupError }) =>
+      JSON.stringify([address, selected, source, lookupError])).sort()]);
+  if (signature(before) !== signature(after)) return true;
+  return after.addresses.some(({ address, tcp }) => {
+    const previous = before.addresses.find((item) => item.address === address);
+    return tcp !== null && previous?.tcp != null && tcp !== previous.tcp;
+  });
+}
+
 function evidenceKey(item: unknown) {
   return JSON.stringify(item, (_, value: unknown) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;

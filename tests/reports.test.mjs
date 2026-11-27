@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { changesBetween, compareEvidence, demos, overlappingRoutes, policyMatches, sample } from '../src/model.ts';
+import { changesBetween, compareEvidence, demos, inspectionChanged, overlappingRoutes, policyMatches, sample } from '../src/model.ts';
 import { importReport, parseReport, redact } from '../src/reports.ts';
 
 test('sample distinguishes route overlap from a default route', () => {
   const result = sample.inspection.addresses[0];
   assert.equal(result.selected.interfaceIndex, 4);
   assert.deepEqual(overlappingRoutes(result).map((r) => r.interfaceIndex), [17]);
+});
+
+test('refresh distinguishes a new route from an untested port', () => {
+  const before = sample.inspection;
+  const after = structuredClone(before);
+  after.addresses[0].tcp = null;
+  assert.equal(inspectionChanged(before, after), false);
+  after.addresses[0].tcp = 'Connected';
+  assert.equal(inspectionChanged(before, after), true);
+  after.addresses[0].tcp = null;
+  after.addresses[0].selected = after.addresses[0].alternatives[0];
+  assert.equal(inspectionChanged(before, after), true);
 });
 
 test('DNS suffix matching observes label boundaries and excludes IP literals', () => {

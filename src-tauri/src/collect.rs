@@ -536,7 +536,9 @@ fn vendor(
                     alias.contains("netbird") || description.contains("netbird") || alias == "wt0"
                 }
                 "warp" => {
-                    alias.contains("cloudflare warp") || description.contains("cloudflare warp")
+                    alias.contains("cloudflare warp")
+                        || alias == "cloudflarewarp"
+                        || description.contains("cloudflare warp")
                 }
                 _ => false,
             }

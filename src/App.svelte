@@ -4,7 +4,7 @@
   import NetworkMap from './NetworkMap.svelte';
   import RouteList from './RouteList.svelte';
   import Comparison from './Comparison.svelte';
-  import { changesBetween, demos, overlappingRoutes, policyMatches, reportName, sample } from './model';
+  import { changesBetween, demos, inspectionChanged, overlappingRoutes, policyMatches, reportName, sample } from './model';
   import type { Baseline, Change, Inspection, Report, Snapshot } from './model';
   import { downloadReport, importReport, parseReport, redact } from './reports';
 
@@ -49,7 +49,7 @@
   let mismatches = $derived(currentInspection?.addresses.filter(
     (item) => item.selected && expectedInterface !== null && item.selected.interfaceIndex !== expectedInterface
   ) ?? []);
-  let background = $derived(currentSnapshot?.components.filter((c) => c.service === 'Running') ?? []);
+  let connectedClients = $derived(currentSnapshot?.components.filter((c) => c.status === 'Connected') ?? []);
   const clock = (value: number) => new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(value);
   const date = (value: number) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(value);
 
@@ -57,17 +57,22 @@
     message = error instanceof Error ? error.message : String(error);
   }
 
-  async function refresh() {
+  async function refresh(forceInspection = false) {
     if (!desktop || replay || refreshing) return;
     refreshing = true;
     const run = epoch;
     try {
       const fresh = await invoke<Snapshot>('snapshot');
       if (run !== epoch) return;
-      if (snapshot) changes = [...changes, ...changesBetween(snapshot, fresh)].slice(-100);
+      const observedChanges = snapshot ? changesBetween(snapshot, fresh) : [];
+      changes = [...changes, ...observedChanges].slice(-100);
       snapshot = fresh;
       if (selected.startsWith('if-') && !fresh.adapters.some((a) => 'if-' + a.index === selected)) selected = 'routes';
       if (['netbird', 'warp'].includes(selected) && !fresh.components.some((c) => c.id === selected)) selected = 'routes';
+      const watchDue = watch && Date.now() - lastWatch >= 30000;
+      if (watchDue || (inspection && (forceInspection || observedChanges.length))) {
+        await runInspection(watchDue && watchTcp, false);
+      }
     } catch (error) {
       if (run === epoch) fail(error);
     } finally {
@@ -84,14 +89,11 @@
     try {
       const result = await invoke<Inspection>('inspect_target', { target: input, tcp });
       if (run !== epoch || revision !== targetRevision) return;
-      const signature = (value: Inspection) => JSON.stringify([value.dnsError, value.addresses.map(
-        (a) => [a.address, a.selected?.interfaceIndex, a.selected?.prefix, a.selected?.nextHop, a.tcp]
-      )]);
-      if (inspection?.host === result.host && inspection.port === result.port && signature(inspection) !== signature(result)) {
+      if (inspection && inspectionChanged(inspection, result)) {
         changes = [...changes, { time: result.time, label: 'Destination result changed' }].slice(-100);
       }
       inspection = result;
-      lastWatch = Date.now();
+      if (manual || tcp || !watchTcp) lastWatch = Date.now();
       if (manual) {
         watchTcp = tcp;
         selected = 'target';
@@ -109,10 +111,7 @@
   onMount(() => {
     if (!desktop) return;
     void refresh();
-    const timer = setInterval(() => {
-      void refresh();
-      if (watch && Date.now() - lastWatch >= 30000) void runInspection(watchTcp, false);
-    }, 7000);
+    const timer = setInterval(() => void refresh(), 7000);
     return () => clearInterval(timer);
   });
 
@@ -225,7 +224,7 @@
       <p>See which services, routes, and DNS settings are active on this PC.</p>
     </div>
     <div class="actions">
-      {#if desktop && !replay}<button class="control" disabled={refreshing} onclick={refresh}>{refreshing ? 'Refreshing…' : '↻ Refresh'}</button>{/if}
+      {#if desktop && !replay}<button class="control" disabled={refreshing} onclick={() => refresh(true)}>{refreshing ? 'Refreshing…' : '↻ Refresh'}</button>{/if}
       {#if currentReport}
         {#if desktop && !replay}<button class="control" onclick={save}>Save snapshot</button>{/if}
         <button class="control primary" onclick={openExport}>Export report</button>
@@ -273,7 +272,7 @@
       <div class="left-stack">
         <section class="panel">
           <div class="panel-head">
-            <div><h2>Component map</h2><p>{background.length} running VPN {background.length === 1 ? 'service' : 'services'} · {currentSnapshot.adapters.filter((a) => a.up && a.kind !== 'Loopback').length} active interfaces</p></div>
+            <div><h2>Connected network</h2><p>{connectedClients.length} connected VPN {connectedClients.length === 1 ? 'client' : 'clients'} · {currentSnapshot.adapters.filter((a) => a.up && a.kind !== 'Loopback').length} interfaces up</p></div>
             <span class="timestamp mono">{replay?.redacted ? 'REDACTED' : clock(currentSnapshot.time)}</span>
           </div>
           <NetworkMap snapshot={currentSnapshot} inspection={currentInspection} {selected} onselect={(id) => selected = id} />
@@ -392,6 +391,7 @@
             {:else}<p class="muted">No adapter DNS servers reported.</p>{/each}
           {:else if selected === 'target' && currentInspection}
             <p class="destination mono">{currentInspection.host}{currentInspection.port === null ? '' : ' · ' + currentInspection.port}</p>
+            {#if !replay}<p class="muted">Last route lookup at {clock(currentInspection.time)}.</p>{/if}
             {#if currentInspection.dnsError}<div class="notice">{currentInspection.dnsError}</div>{/if}
             {#if mismatches.length}
               <div class="notice"><b>Windows selected a different interface</b><p>Check overlapping routes and the intended VPN’s route configuration.</p></div>
@@ -415,11 +415,13 @@
                 <div class="fact"><div><strong>Configured DNS policy</strong><small>{policy.namespace} · {policy.servers.join(', ') || 'No server listed'}</small></div></div>
               {/each}
             {/if}
-            <p class="muted">Route lookup shows Windows’ local selection. A TCP timeout alone does not identify the blocking device or software.</p>
+            <p class="muted">Windows chooses a route for each address. A more-specific VPN route can take precedence even when the default route stays the same.</p>
+            <p class="muted">A TCP timeout alone does not identify the blocking device or software.</p>
           {:else}
             <p class="muted">Enter a destination to see Windows’ selected route and compare it with other matching routes.</p>
             {#if currentInspection}<button class="control" onclick={() => selected = 'target'}>Show destination lookup</button>{/if}
             <h3>Default routes</h3>
+            <p class="muted">A destination lookup checks whether a more-specific route takes precedence.</p>
             <RouteList routes={currentSnapshot.routes.filter((r) => r.prefix.endsWith('/0'))} adapters={currentSnapshot.adapters} />
             <details><summary>All Windows routes</summary><RouteList routes={currentSnapshot.routes} adapters={currentSnapshot.adapters} /></details>
           {/if}
