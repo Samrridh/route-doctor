@@ -1,0 +1,395 @@
+use crate::network::{self, Adapter, Route};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    env,
+    io::Read,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Component {
+    pub id: String,
+    pub name: String,
+    pub service: String,
+    pub status: String,
+    pub mode: Option<String>,
+    pub networks: Vec<String>,
+    pub peer_summary: Option<String>,
+    pub interfaces: Vec<u32>,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsPolicy {
+    pub namespace: String,
+    pub servers: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsAdapter {
+    pub interface_index: u32,
+    pub servers: Vec<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DnsConfig {
+    policies: Vec<DnsPolicy>,
+    resolvers: Vec<DnsAdapter>,
+    issues: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub time: u64,
+    pub components: Vec<Component>,
+    pub adapters: Vec<Adapter>,
+    pub routes: Vec<Route>,
+    pub policies: Vec<DnsPolicy>,
+    pub resolvers: Vec<DnsAdapter>,
+    pub issues: Vec<String>,
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn run(executable: &Path, arguments: &[&str]) -> Result<String, String> {
+    let mut child = Command::new(executable)
+        .args(arguments)
+        .creation_flags(0x08000000)
+        .current_dir(executable.parent().ok_or("Invalid collector path")?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not start collector ({:?})", e.kind()))?;
+    let stdout = child.stdout.take().ok_or("Missing collector output")?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.take(MAX_OUTPUT + 1).read_to_end(&mut bytes);
+        let _ = sender.send(result.map(|_| bytes));
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => return Err(format!("Collector exited with {status}")),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Collector did not finish".into());
+            }
+        }
+    }
+    let bytes = receiver
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| "Collector output did not close")?
+        .map_err(|_| "Could not read collector output")?;
+    if bytes.len() as u64 > MAX_OUTPUT {
+        return Err("Collector output exceeded the limit".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "Collector output was not UTF-8".into())
+}
+
+fn dns() -> Result<DnsConfig, String> {
+    let root = PathBuf::from(env::var_os("SystemRoot").ok_or("Windows root is unavailable")?);
+    let script = r#"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$ErrorActionPreference = 'Stop'
+$issues = @()
+$policies = @()
+$resolvers = @()
+try {
+  $policies = @(Get-DnsClientNrptPolicy -Effective | ForEach-Object {
+    $servers = @($_.NameServers -split '[,;\s]+' | Where-Object { $_ })
+    foreach ($name in $_.Namespace) {
+      if ($name) { @{ namespace = [string]$name; servers = $servers } }
+    }
+  })
+} catch { $issues += 'Effective Windows DNS policy is unavailable.' }
+try {
+  $resolvers = @(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object {
+    @{ interfaceIndex = [uint32]$_.InterfaceIndex; servers = @($_.ServerAddresses) }
+  })
+} catch { $issues += 'Windows adapter DNS servers are unavailable.' }
+ConvertTo-Json -InputObject @{ policies = $policies; resolvers = $resolvers; issues = $issues } -Depth 5 -Compress
+"#;
+    let raw = run(
+        &root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
+        ],
+    )?;
+    serde_json::from_str(&raw).map_err(|_| "Windows DNS configuration output was unreadable".into())
+}
+
+fn exe(relative: &str) -> Option<PathBuf> {
+    ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+        .iter()
+        .filter_map(env::var_os)
+        .map(|base| PathBuf::from(base).join(relative))
+        .find(|path| path.is_absolute() && path.is_file())
+}
+
+fn netbird_status(component: &mut Component, path: &Path) -> Result<(), String> {
+    let raw = run(path, &["status", "--json"])?;
+    let data: Value = serde_json::from_str(&raw).map_err(|_| "Status JSON could not be read")?;
+    component.sources.push("NetBird CLI status".into());
+    component.status = match data["daemonStatus"].as_str() {
+        Some("Connected") => "Connected",
+        Some("Idle") => "Disconnected",
+        Some("Connecting") => "Connecting",
+        Some("NeedsLogin" | "LoginFailed" | "SessionExpired") => "Sign-in required",
+        _ => "Unknown",
+    }
+    .into();
+    component.networks = data["networks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            data["peers"]["details"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|peer| peer["networks"].as_array())
+                .flatten(),
+        )
+        .filter_map(Value::as_str)
+        .filter(|network| network.parse::<ipnet::IpNet>().is_ok())
+        .map(str::to_owned)
+        .collect();
+    component.networks.sort_unstable();
+    component.networks.dedup();
+    if let (Some(connected), Some(total)) = (
+        data["peers"]["connected"].as_u64(),
+        data["peers"]["total"].as_u64(),
+    ) {
+        component.peer_summary = Some(format!("{connected} of {total} peers connected"));
+    }
+    Ok(())
+}
+
+fn warp_mode(settings: &str) -> Option<&'static str> {
+    settings.lines().find_map(|line| {
+        let (_, value) = line.split_once("Mode:")?;
+        match value.split_whitespace().next()? {
+            "Warp" | "WarpWithDnsOverHttps" | "WarpWithDnsOverTls" => Some("Traffic and DNS"),
+            "DnsOverHttps" | "DnsOverTls" => Some("DNS only"),
+            "TunnelOnly" => Some("Traffic only"),
+            "WarpProxy" => Some("Local proxy"),
+            "PostureOnly" => Some("Posture only"),
+            _ => None,
+        }
+    })
+}
+
+fn warp_status(component: &mut Component, path: &Path, issues: &mut Vec<String>) {
+    match run(path, &["status"]) {
+        Ok(status) => {
+            let state = status
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("Status update:"))
+                .map(str::trim);
+            component.status = match state {
+                Some("Connected") => "Connected",
+                Some("Disconnected") => "Disconnected",
+                Some("Connecting") => "Connecting",
+                _ => "Unknown",
+            }
+            .into();
+            component.sources.push("WARP CLI status".into());
+        }
+        Err(e) => issues.push(format!("WARP client status: {e}")),
+    }
+    match run(path, &["settings"]) {
+        Ok(settings) => {
+            component.mode = warp_mode(&settings).map(str::to_owned);
+            if component.mode.is_some() {
+                component.sources.push("WARP CLI settings".into());
+            }
+        }
+        Err(e) => issues.push(format!("WARP settings: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interprets_consumer_and_managed_warp_modes() {
+        assert_eq!(warp_mode("(user set)\tMode: Warp"), Some("Traffic and DNS"));
+        assert_eq!(
+            warp_mode("(network policy)  Mode: DnsOverHttps"),
+            Some("DNS only")
+        );
+        assert_eq!(
+            warp_mode("Mode: WarpProxy on port 40000"),
+            Some("Local proxy")
+        );
+        assert_eq!(warp_mode("Mode: FutureMode"), None);
+    }
+}
+
+fn vendor(
+    id: &str,
+    name: &str,
+    services: &[&str],
+    relative_path: &str,
+    adapters: &[Adapter],
+    issues: &mut Vec<String>,
+) -> Option<Component> {
+    let mut service_state = None;
+    for service in services {
+        match network::service_state(service) {
+            Ok(Some(state)) => {
+                service_state = Some(state);
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                issues.push(format!("{name}: {error}"));
+                break;
+            }
+        }
+    }
+    let interfaces: Vec<_> = adapters
+        .iter()
+        .filter(|a| {
+            let alias = a.name.to_ascii_lowercase();
+            let description = a.description.to_ascii_lowercase();
+            match id {
+                "netbird" => {
+                    alias.contains("netbird") || description.contains("netbird") || alias == "wt0"
+                }
+                "warp" => {
+                    alias.contains("cloudflare warp") || description.contains("cloudflare warp")
+                }
+                _ => false,
+            }
+        })
+        .map(|a| a.index)
+        .collect();
+    let path = exe(relative_path);
+    if path.is_none() && service_state.is_none() && interfaces.is_empty() {
+        return None;
+    }
+
+    let mut component = Component {
+        id: id.into(),
+        name: name.into(),
+        service: service_state.unwrap_or("Unknown").into(),
+        status: "Unknown".into(),
+        mode: None,
+        networks: Vec::new(),
+        peer_summary: None,
+        interfaces,
+        sources: Vec::new(),
+    };
+    if service_state.is_some() {
+        component
+            .sources
+            .push("Windows Service Control Manager".into());
+    }
+    if path.is_some() {
+        component
+            .sources
+            .push("Vendor executable in Program Files".into());
+    }
+    if !component.interfaces.is_empty() {
+        component
+            .sources
+            .push("Adapter name or description match (inferred association)".into());
+    }
+    if let Some(path) = path.filter(|_| service_state != Some("Stopped")) {
+        if id == "netbird" {
+            if let Err(e) = netbird_status(&mut component, &path) {
+                issues.push(format!("NetBird client status: {e}"));
+            }
+        } else {
+            warp_status(&mut component, &path, issues);
+        }
+    }
+    Some(component)
+}
+
+pub fn snapshot() -> Snapshot {
+    let dns_worker = thread::spawn(dns);
+    let mut issues = Vec::new();
+    let adapters = network::adapters().unwrap_or_else(|error| {
+        issues.push(error);
+        Vec::new()
+    });
+    let mut routes = network::routes().unwrap_or_else(|error| {
+        issues.push(error);
+        Vec::new()
+    });
+    routes.sort_by(|a, b| {
+        (&a.interface_index, &a.prefix, &a.next_hop, &a.route_metric).cmp(&(
+            &b.interface_index,
+            &b.prefix,
+            &b.next_hop,
+            &b.route_metric,
+        ))
+    });
+    let netbird = vendor(
+        "netbird",
+        "NetBird",
+        &["NetBird"],
+        r"NetBird\netbird.exe",
+        &adapters,
+        &mut issues,
+    );
+    let warp = vendor(
+        "warp",
+        "Cloudflare WARP",
+        &["CloudflareWARP", "warp-svc"],
+        r"Cloudflare\Cloudflare WARP\warp-cli.exe",
+        &adapters,
+        &mut issues,
+    );
+    let config = match dns_worker.join() {
+        Ok(Ok(config)) => config,
+        Ok(Err(error)) => {
+            issues.push(format!("DNS configuration: {error}"));
+            DnsConfig::default()
+        }
+        Err(_) => {
+            issues.push("DNS collector did not finish".into());
+            DnsConfig::default()
+        }
+    };
+    issues.extend(config.issues);
+    Snapshot {
+        time: now(),
+        components: [netbird, warp].into_iter().flatten().collect(),
+        adapters,
+        routes,
+        policies: config.policies,
+        resolvers: config.resolvers,
+        issues,
+    }
+}

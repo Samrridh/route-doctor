@@ -1,0 +1,137 @@
+export type Adapter = { index: number; name: string; description: string; kind: string; up: boolean };
+export type Route = { interfaceIndex: number; prefix: string; nextHop: string | null; routeMetric: number | null; interfaceMetric: number | null };
+export type Component = {
+  id: string; name: string; service: string; status: string; mode: string | null;
+  networks: string[]; peerSummary: string | null; interfaces: number[]; sources: string[];
+};
+export type DnsPolicy = { namespace: string; servers: string[] };
+export type Snapshot = {
+  time: number; components: Component[]; adapters: Adapter[]; routes: Route[];
+  policies: DnsPolicy[]; resolvers: { interfaceIndex: number; servers: string[] }[]; issues: string[];
+};
+export type AddressResult = {
+  address: string; family: number; selected: Route | null; source: string | null;
+  alternatives: Route[]; decision: string; lookupError: string | null; tcp: string | null;
+};
+export type Inspection = {
+  time: number; host: string; port: number | null; dnsError: string | null; truncated: boolean;
+  addresses: AddressResult[];
+};
+export type Change = { time: number; label: string };
+export type Report = {
+  version: 1; snapshot: Snapshot; inspection: Inspection | null; changes: Change[];
+  expected: number | null; sample: boolean; redacted: boolean;
+};
+
+export const metric = (route: Route) => route.routeMetric === null || route.interfaceMetric === null
+  ? 'Unknown' : String(route.routeMetric + route.interfaceMetric);
+
+export function policyMatches(host: string, scope: string) {
+  if (!host || host.includes(':') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
+  const name = host.toLowerCase().replace(/\.$/, '');
+  const zone = scope.toLowerCase().replace(/\.$/, '');
+  return scope === '.' || (zone.startsWith('.') ? name === zone.slice(1) || name.endsWith(zone) : name === zone);
+}
+
+export function overlappingRoutes(item: AddressResult) {
+  const selected = item.selected;
+  if (!selected || selected.prefix.endsWith('/0')) return [];
+  // Both the selected route and these candidates already contain the same IP.
+  return item.alternatives.filter((route) => route.interfaceIndex !== selected.interfaceIndex && !route.prefix.endsWith('/0'));
+}
+
+export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
+  const signatures = (values: unknown[]) => values.map((v) => JSON.stringify(v)).sort().join('\n');
+  const categories = [
+    { name: 'VPN service or client state changed', left: before.components, right: after.components },
+    { name: 'Network interfaces changed', left: before.adapters, right: after.adapters },
+    { name: 'Windows routing table changed', left: before.routes, right: after.routes },
+    { name: 'Windows DNS settings changed', left: [...before.policies, ...before.resolvers], right: [...after.policies, ...after.resolvers] },
+  ];
+  return categories.filter(({ left, right }) => signatures(left) !== signatures(right))
+    .map(({ name }) => ({ time: after.time, label: name }));
+}
+
+const timestamp = Date.UTC(2026, 0, 12, 10, 16);
+const wifiRoute: Route = { interfaceIndex: 4, prefix: '192.168.50.0/24', nextHop: null, routeMetric: 5, interfaceMetric: 15 };
+const netbirdRoute: Route = { interfaceIndex: 17, prefix: '192.168.50.0/24', nextHop: null, routeMetric: 10, interfaceMetric: 25 };
+const warpRoute: Route = { interfaceIndex: 23, prefix: '0.0.0.0/0', nextHop: null, routeMetric: 0, interfaceMetric: 5 };
+
+export const sample: Report = {
+  version: 1, sample: true, redacted: false, expected: 17,
+  snapshot: {
+    time: timestamp,
+    components: [
+      { id: 'netbird', name: 'NetBird', service: 'Running', status: 'Connected', mode: null,
+        networks: ['192.168.50.0/24'], peerSummary: '1 of 2 peers connected', interfaces: [17],
+        sources: ['Windows Service Control Manager', 'NetBird CLI status', 'Adapter name match (inferred association)'] },
+      { id: 'warp', name: 'Cloudflare WARP', service: 'Running', status: 'Connected', mode: 'Traffic and DNS',
+        networks: [], peerSummary: null, interfaces: [23],
+        sources: ['Windows Service Control Manager', 'WARP CLI status', 'WARP CLI settings', 'Adapter name match (inferred association)'] },
+    ],
+    adapters: [
+      { index: 4, name: 'Wi-Fi', description: 'Physical network adapter', kind: 'Wi-Fi', up: true },
+      { index: 17, name: 'NetBird Tunnel', description: 'NetBird virtual adapter', kind: 'Tunnel', up: true },
+      { index: 23, name: 'Cloudflare WARP', description: 'Cloudflare virtual adapter', kind: 'Tunnel', up: true },
+    ],
+    routes: [wifiRoute, netbirdRoute, warpRoute],
+    policies: [{ namespace: '.home.example', servers: ['100.64.0.10'] }],
+    resolvers: [{ interfaceIndex: 23, servers: ['127.0.2.2'] }],
+    issues: [],
+  },
+  inspection: {
+    time: timestamp, host: 'nas.home.example', port: 22, dnsError: null, truncated: false,
+    addresses: [{
+      address: '192.168.50.12', family: 4, selected: wifiRoute, source: '192.168.50.21',
+      alternatives: [netbirdRoute, warpRoute],
+      decision: 'The Wi-Fi and NetBird routes match equally specific prefixes. Windows selected Wi-Fi because its combined metric is lower.',
+      lookupError: null, tcp: 'Timed out',
+    }],
+  },
+  changes: [
+    { time: timestamp - 24000, label: 'NetBird background service detected' },
+    { time: timestamp - 12000, label: 'Windows routing table changed' },
+    { time: timestamp, label: 'TCP check timed out' },
+  ],
+};
+
+export function reportName(report: Report) {
+  return report.sample ? 'Sample setup' : report.inspection?.host ?? 'Network snapshot';
+}
+
+const workingNetBird = { ...netbirdRoute, prefix: '192.168.50.12/32' };
+const specificRouteSample: Report = {
+  ...sample, expected: 17,
+  snapshot: { ...sample.snapshot, routes: [wifiRoute, workingNetBird, warpRoute] },
+  inspection: {
+    time: timestamp, host: 'nas.home.example', port: 22, dnsError: null, truncated: false,
+    addresses: [{
+      address: '192.168.50.12', family: 4, selected: workingNetBird, source: '100.64.0.48',
+      alternatives: [wifiRoute, warpRoute],
+      decision: 'The NetBird host route matches this address more specifically than the Wi-Fi subnet, even with a higher combined metric.',
+      lookupError: null, tcp: 'Connected',
+    }],
+  },
+  changes: [{ time: timestamp, label: 'Windows routing table changed' }],
+};
+
+const dnsSample: Report = {
+  ...sample, expected: null,
+  snapshot: {
+    ...sample.snapshot,
+    components: sample.snapshot.components.map((c) => c.id === 'warp' ? { ...c, mode: 'DNS only' } : c),
+    routes: [wifiRoute, netbirdRoute],
+    policies: [{ namespace: '.home.example', servers: ['127.0.2.2'] }],
+  },
+  inspection: {
+    time: timestamp, host: 'nas.home.example', port: 22, dnsError: 'Windows could not resolve this hostname.',
+    addresses: [], truncated: false,
+  },
+  changes: [{ time: timestamp, label: 'Windows DNS settings changed' }],
+};
+
+export const demos = [
+  { title: 'Overlapping subnets', report: sample },
+  { title: 'More-specific route', report: specificRouteSample },
+  { title: 'DNS policy change', report: dnsSample },
+];

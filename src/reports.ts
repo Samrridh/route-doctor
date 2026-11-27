@@ -1,0 +1,126 @@
+import type { Report, Route } from './model';
+
+const LIMIT = 2 * 1024 * 1024;
+type Guard = (value: unknown) => boolean;
+const string: Guard = (value) => typeof value === 'string' && value.length <= 2048;
+const number: Guard = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const time: Guard = (value) => number(value) && Number(value) <= 8.64e15;
+const bool: Guard = (value) => typeof value === 'boolean';
+const nullable = (check: Guard): Guard => (value) => value === null || check(value);
+const list = (check: Guard, max = 4096): Guard => (value) => Array.isArray(value) && value.length <= max && value.every(check);
+const record = (shape: Record<string, Guard>): Guard => (value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.entries(shape).every(([key, check]) => Object.hasOwn(value, key) && check((value as Record<string, unknown>)[key]));
+};
+const strings = list(string);
+const route = record({ interfaceIndex: number, prefix: string, nextHop: nullable(string), routeMetric: nullable(number), interfaceMetric: nullable(number) });
+const snapshot = record({
+  time,
+  components: list(record({ id: string, name: string, service: string, status: string, mode: nullable(string), networks: strings,
+    peerSummary: nullable(string), interfaces: list(number), sources: strings }), 32),
+  adapters: list(record({ index: number, name: string, description: string, kind: string, up: bool }), 512),
+  routes: list(route),
+  policies: list(record({ namespace: string, servers: strings })),
+  resolvers: list(record({ interfaceIndex: number, servers: strings })), issues: strings,
+});
+const inspection = record({
+  time, host: string, port: nullable((n) => number(n) && Number(n) > 0 && Number(n) <= 65535),
+  dnsError: nullable(string), truncated: bool,
+  addresses: list(record({ address: string, family: (n) => n === 4 || n === 6,
+    selected: nullable(route), source: nullable(string), alternatives: list(route),
+    decision: string, lookupError: nullable(string), tcp: nullable(string) }), 8),
+});
+const validReport = record({
+  version: (n) => n === 1, snapshot, inspection: nullable(inspection),
+  changes: list(record({ time, label: string }), 200), expected: nullable(number), redacted: bool, sample: bool,
+});
+
+export function parseReport(value: unknown): Report {
+  if (!validReport(value)) throw new Error('Unsupported or incomplete RouteDoctor report.');
+  const report = value as Report;
+  const unique = (items: unknown[]) => new Set(items).size === items.length;
+  if (!unique(report.snapshot.adapters.map((a) => a.index)) ||
+      !unique(report.snapshot.components.map((c) => c.id)) ||
+      report.snapshot.components.some((c) => !['netbird', 'warp'].includes(c.id) || !unique(c.interfaces))) {
+    throw new Error('Report contains invalid or duplicate component identifiers.');
+  }
+  return report;
+}
+
+export async function importReport(file: File) {
+  if (file.size > LIMIT) throw new Error('Reports must be 2 MB or smaller.');
+  return parseReport(JSON.parse(await file.text()));
+}
+
+const labels = (kind: string) => {
+  const ids = new Map<string, string>();
+  return (value: string) => {
+    if (!ids.has(value)) ids.set(value, kind + ' ' + (ids.size + 1));
+    return ids.get(value)!;
+  };
+};
+
+export function redact(report: Report): Report {
+  const address = labels('Address');
+  const prefix = labels('Prefix');
+  const namespace = labels('DNS namespace');
+  const anchor = report.snapshot.time;
+  const base = Date.UTC(2000, 0, 1);
+  const time = (value: number) => Math.max(0, base + Math.round((value - anchor) / 1000) * 1000);
+  const ip = (value: string | null) => value === null ? null : address(value);
+  const network = (value: string) => prefix(value) + (value.includes('/') ? '/' + value.split('/').at(-1)!.replace(/[^0-9]/g, '') : '');
+  const route = (value: Route): Route => ({
+    interfaceIndex: value.interfaceIndex, prefix: network(value.prefix), nextHop: ip(value.nextHop),
+    routeMetric: value.routeMetric, interfaceMetric: value.interfaceMetric,
+  });
+  const allow = (value: string | null, permitted: string[]) => value === null ? null : permitted.includes(value) ? value : 'Details hidden';
+  return {
+    version: 1, sample: report.sample, redacted: true, expected: report.expected,
+    snapshot: {
+      time: time(anchor),
+      adapters: report.snapshot.adapters.map(({ index, up, kind }, i) => ({
+        index, up, kind: allow(kind, ['Wi-Fi', 'Tunnel', 'Ethernet', 'Loopback', 'PPP', 'Network interface'])!,
+        name: 'Interface ' + (i + 1), description: '',
+      })),
+      components: report.snapshot.components.map((c) => ({
+        id: c.id, name: c.id === 'netbird' ? 'NetBird' : 'Cloudflare WARP',
+        service: allow(c.service, ['Running', 'Stopped', 'Paused', 'Transitioning', 'Unknown'])!,
+        status: allow(c.status, ['Connected', 'Connecting', 'Disconnected', 'Sign-in required', 'Unknown'])!,
+        mode: allow(c.mode, ['Traffic and DNS', 'DNS only', 'Traffic only', 'Local proxy', 'Posture only']),
+        interfaces: [...c.interfaces], networks: c.networks.map(network), peerSummary: null, sources: [],
+      })),
+      routes: report.snapshot.routes.map(route),
+      policies: report.snapshot.policies.map((p) => ({ namespace: namespace(p.namespace), servers: p.servers.map(address) })),
+      resolvers: report.snapshot.resolvers.map((r) => ({ interfaceIndex: r.interfaceIndex, servers: r.servers.map(address) })),
+      issues: report.snapshot.issues.length ? ['Some collectors reported unavailable evidence.'] : [],
+    },
+    inspection: report.inspection && {
+      time: time(report.inspection.time), host: 'Selected destination', port: null,
+      truncated: report.inspection.truncated, dnsError: report.inspection.dnsError && 'Name lookup was unsuccessful.',
+      addresses: report.inspection.addresses.map((item) => ({
+        address: address(item.address), family: item.family, source: ip(item.source),
+        selected: item.selected && route(item.selected), alternatives: item.alternatives.map(route),
+        decision: item.selected ? 'Windows returned the selected route shown here.' : 'Route selection unavailable.',
+        tcp: allow(item.tcp, ['Connected', 'Connection refused', 'Timed out']),
+        lookupError: item.lookupError && 'Some route evidence was unavailable.',
+      })),
+    },
+    changes: report.changes.map((change) => ({
+      time: time(change.time),
+      label: allow(change.label, ['VPN service or client state changed', 'Network interfaces changed',
+        'Windows routing table changed', 'Windows DNS settings changed', 'TCP check timed out',
+        'NetBird background service detected', 'Destination result changed'])!,
+    })),
+  };
+}
+
+export function downloadReport(report: Report) {
+  const data = JSON.stringify(report, null, 2);
+  if (new Blob([data]).size > LIMIT) throw new Error('This report exceeds 2 MB. Capture a shorter session.');
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+  link.href = url;
+  link.download = report.redacted ? 'routedoctor-redacted.json' : 'routedoctor-report.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

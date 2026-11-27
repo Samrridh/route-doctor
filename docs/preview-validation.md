@@ -1,0 +1,21 @@
+# Windows explorer preview validation
+
+Use an ordinary Windows user account on Windows 11 x64. For VPN-specific scenarios, use a test machine and a private service you control. Record the Windows build, VPN versions, observed outcome, and any collector warnings.
+
+The local 0.1.0 preview was exercised with both services running, NetBird 0.79.0 idle, and WARP disconnected in Traffic and DNS mode. The packaged app distinguished service state from client connection state, looked up a real Windows route, connected to a local TCP listener, and saved, reopened, and deleted a test report. The three browser cases are simulations. Connected coexistence with a private service remains to be verified.
+
+| Scenario | Expected result |
+| --- | --- |
+| Neither client installed | The map shows Windows route and DNS evidence. |
+| NetBird connected, GUI closed | NetBird remains visible with the running service and separately reported connection state. |
+| NetBird daemon running but idle | The UI does not equate the running daemon with a connected tunnel. |
+| WARP DNS-only mode | The inspector identifies DNS-only mode when reported and avoids claiming it carries general IP traffic. |
+| NetBird and WARP working together | Both are visible, with no conflict inferred from coexistence. |
+| Matching subnet on two interfaces | Select a known address and compare RouteDoctor with `Find-NetRoute -RemoteIPAddress <address>`. Check the reported prefix and interface metric. |
+| More-specific route with a higher metric | The Windows selection controls the outcome. Compare both prefixes and the combined metrics. |
+| Effective DNS policy changes | The timeline records a change, and the DNS inspector lists the resulting configuration or an explicit collector error. |
+| Explicit TCP test | Use one known listening port and one closed port. Confirm that the outcomes are shown without attributing a timeout to a specific device. |
+| Snapshot and report | Save and reopen a live snapshot. Download a redacted report and load it in the browser demo. Confirm the topology and probe results are present and machine identifiers are absent. |
+| Client data unavailable | Windows evidence remains usable and the unavailable collector is reported. |
+
+Publish a Windows installer, SHA-256 checksum, signing status, browser demo, and a short recording of the background-service scenario. Document the actual environments tested before promoting the preview.

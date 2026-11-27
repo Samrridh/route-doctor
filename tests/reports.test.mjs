@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { changesBetween, overlappingRoutes, policyMatches, sample } from '../src/model.ts';
+import { importReport, parseReport, redact } from '../src/reports.ts';
+
+test('sample distinguishes route overlap from a default route', () => {
+  const result = sample.inspection.addresses[0];
+  assert.equal(result.selected.interfaceIndex, 4);
+  assert.deepEqual(overlappingRoutes(result).map((r) => r.interfaceIndex), [17]);
+});
+
+test('DNS suffix matching observes label boundaries and excludes IP literals', () => {
+  assert.ok(policyMatches('nas.home.example.', '.home.example'));
+  assert.ok(!policyMatches('nothome.example', '.home.example'));
+  assert.ok(!policyMatches('192.168.1.2', '.'));
+  assert.ok(!policyMatches('2001:db8::1', '.'));
+});
+
+test('redacted report keeps route relationships and removes identifying data', async () => {
+  const report = redact(sample);
+  const json = JSON.stringify(report);
+  for (const identifier of ['nas.home.example', '192.168.50.12', '192.168.50.0', '100.64.0.10', '127.0.2.2', 'Physical network adapter']) {
+    assert.ok(!json.includes(identifier));
+  }
+  assert.equal(report.inspection.addresses[0].selected.interfaceIndex, 4);
+  assert.equal(report.inspection.addresses[0].alternatives[0].prefix, report.inspection.addresses[0].selected.prefix);
+  assert.deepEqual(await importReport(new File([json], 'report.json')), report);
+});
+
+test('rejects malformed report and duplicate map keys', () => {
+  assert.throws(() => parseReport({ ...sample, version: 2 }), /Unsupported/);
+  assert.throws(() => parseReport({ ...sample, snapshot: { ...sample.snapshot, adapters: [sample.snapshot.adapters[0], sample.snapshot.adapters[0]] } }), /duplicate/);
+});
+
+test('session detects a background state transition without treating list order as a change', () => {
+  const before = sample.snapshot;
+  const routes = [...before.routes].reverse();
+  assert.deepEqual(changesBetween(before, { ...before, routes }), []);
+  const components = before.components.map((c) => c.id === 'netbird' ? { ...c, service: 'Stopped' } : c);
+  assert.deepEqual(changesBetween(before, { ...before, components, routes }).map((change) => change.label),
+    ['VPN service or client state changed']);
+});

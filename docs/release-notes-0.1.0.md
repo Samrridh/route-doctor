@@ -1,0 +1,12 @@
+# RouteDoctor 0.1.0 Explorer Preview
+
+A Windows desktop map for inspecting background VPN services, local route decisions, and DNS configuration.
+
+- NetBird and Cloudflare WARP appear even when their graphical clients are closed, when Windows reports their services. Service and connection states are displayed separately.
+- Inspect a destination by hostname, address, or URL. RouteDoctor shows Windows' route selection and competing routes. Use **Test TCP** to check a supplied port.
+- Watch a chosen target while the app is open. Save an observation locally or export a redacted report for someone else to open in a browser.
+- The browser demo includes three simulated cases. Try an overlapping subnet, a more-specific route, and a split DNS change.
+
+The Windows x64 installer is unsigned. The browser demo is a static site served from the contents of the demo ZIP.
+
+This preview explains local Windows decisions and client-reported state. App-specific VPN rules and the path inside an encrypted tunnel can require additional evidence. See the validation checklist for the scenarios to verify on your setup.
