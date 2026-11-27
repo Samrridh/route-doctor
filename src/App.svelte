@@ -88,7 +88,10 @@
       }
       inspection = result;
       lastWatch = Date.now();
-      if (manual) selected = 'target';
+      if (manual) {
+        watchTcp = tcp;
+        selected = 'target';
+      }
     } catch (error) {
       if (run === epoch && revision === targetRevision) {
         fail(error);
@@ -238,7 +241,7 @@
       <button class="control" disabled={!target.trim() || inspecting} type="button" onclick={() => runInspection(true)}>Test TCP</button>
     </form>
     {#if inspection}
-      <label class="watch"><input type="checkbox" bind:checked={watch} onchange={() => { watchTcp = inspection?.addresses.some((a) => !!a.tcp) ?? false; lastWatch = Date.now(); }} />
+      <label class="watch"><input type="checkbox" bind:checked={watch} onchange={() => { lastWatch = Date.now(); }} />
         Recheck this destination every 30 seconds while open</label>
     {/if}
   {:else if replay}

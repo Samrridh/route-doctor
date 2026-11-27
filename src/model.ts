@@ -5,9 +5,12 @@ export type Component = {
   networks: string[]; peerSummary: string | null; interfaces: number[]; sources: string[];
 };
 export type DnsPolicy = { namespace: string; servers: string[] };
+export const evidenceSections = ['components', 'adapters', 'routes', 'policies', 'resolvers'] as const;
+type EvidenceSection = (typeof evidenceSections)[number];
 export type Snapshot = {
   time: number; components: Component[]; adapters: Adapter[]; routes: Route[];
   policies: DnsPolicy[]; resolvers: { interfaceIndex: number; servers: string[] }[]; issues: string[];
+  unavailable?: EvidenceSection[];
 };
 export type AddressResult = {
   address: string; family: number; selected: Route | null; source: string | null;
@@ -42,13 +45,15 @@ export function overlappingRoutes(item: AddressResult) {
 
 export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
   const signatures = (values: unknown[]) => values.map((v) => JSON.stringify(v)).sort().join('\n');
-  const categories = [
-    { name: 'VPN service or client state changed', left: before.components, right: after.components },
-    { name: 'Network interfaces changed', left: before.adapters, right: after.adapters },
-    { name: 'Windows routing table changed', left: before.routes, right: after.routes },
-    { name: 'Windows DNS settings changed', left: [...before.policies, ...before.resolvers], right: [...after.policies, ...after.resolvers] },
+  const categories: { name: string; sections: EvidenceSection[] }[] = [
+    { name: 'VPN service or client state changed', sections: ['components'] },
+    { name: 'Network interfaces changed', sections: ['adapters'] },
+    { name: 'Windows routing table changed', sections: ['routes'] },
+    { name: 'Windows DNS settings changed', sections: ['policies', 'resolvers'] },
   ];
-  return categories.filter(({ left, right }) => signatures(left) !== signatures(right))
+  const unavailable = new Set([...(before.unavailable ?? []), ...(after.unavailable ?? [])]);
+  return categories.filter(({ sections }) => sections.some((section) =>
+    !unavailable.has(section) && signatures(before[section]) !== signatures(after[section])))
     .map(({ name }) => ({ time: after.time, label: name }));
 }
 

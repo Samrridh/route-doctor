@@ -13,6 +13,16 @@ use std::{
 
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Evidence {
+    Components,
+    Adapters,
+    Routes,
+    Policies,
+    Resolvers,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Component {
@@ -47,6 +57,7 @@ struct DnsConfig {
     policies: Vec<DnsPolicy>,
     resolvers: Vec<DnsAdapter>,
     issues: Vec<String>,
+    unavailable: Vec<Evidence>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -59,6 +70,7 @@ pub struct Snapshot {
     pub policies: Vec<DnsPolicy>,
     pub resolvers: Vec<DnsAdapter>,
     pub issues: Vec<String>,
+    pub unavailable: Vec<Evidence>,
 }
 
 pub fn now() -> u64 {
@@ -115,6 +127,7 @@ fn dns() -> Result<DnsConfig, String> {
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
 $issues = @()
+$unavailable = @()
 $policies = @()
 $resolvers = @()
 try {
@@ -124,13 +137,19 @@ try {
       if ($name) { @{ namespace = [string]$name; servers = $servers } }
     }
   })
-} catch { $issues += 'Effective Windows DNS policy is unavailable.' }
+} catch {
+  $issues += 'Effective Windows DNS policy is unavailable.'
+  $unavailable += 'policies'
+}
 try {
   $resolvers = @(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object {
     @{ interfaceIndex = [uint32]$_.InterfaceIndex; servers = @($_.ServerAddresses) }
   })
-} catch { $issues += 'Windows adapter DNS servers are unavailable.' }
-ConvertTo-Json -InputObject @{ policies = $policies; resolvers = $resolvers; issues = $issues } -Depth 5 -Compress
+} catch {
+  $issues += 'Windows adapter DNS servers are unavailable.'
+  $unavailable += 'resolvers'
+}
+ConvertTo-Json -InputObject @{ policies = $policies; resolvers = $resolvers; issues = $issues; unavailable = $unavailable } -Depth 5 -Compress
 "#;
     let raw = run(
         &root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
@@ -339,12 +358,15 @@ fn vendor(
 pub fn snapshot() -> Snapshot {
     let dns_worker = thread::spawn(dns);
     let mut issues = Vec::new();
+    let mut unavailable = Vec::new();
     let adapters = network::adapters().unwrap_or_else(|error| {
         issues.push(error);
+        unavailable.push(Evidence::Adapters);
         Vec::new()
     });
     let mut routes = network::routes().unwrap_or_else(|error| {
         issues.push(error);
+        unavailable.push(Evidence::Routes);
         Vec::new()
     });
     routes.sort_by(|a, b| {
@@ -355,6 +377,7 @@ pub fn snapshot() -> Snapshot {
             &b.route_metric,
         ))
     });
+    let before_vendor = issues.len();
     let netbird = vendor(
         "netbird",
         "NetBird",
@@ -371,18 +394,24 @@ pub fn snapshot() -> Snapshot {
         &adapters,
         &mut issues,
     );
+    if issues.len() != before_vendor {
+        unavailable.push(Evidence::Components);
+    }
     let config = match dns_worker.join() {
         Ok(Ok(config)) => config,
         Ok(Err(error)) => {
             issues.push(format!("DNS configuration: {error}"));
+            unavailable.extend([Evidence::Policies, Evidence::Resolvers]);
             DnsConfig::default()
         }
         Err(_) => {
             issues.push("DNS collector did not finish".into());
+            unavailable.extend([Evidence::Policies, Evidence::Resolvers]);
             DnsConfig::default()
         }
     };
     issues.extend(config.issues);
+    unavailable.extend(config.unavailable);
     Snapshot {
         time: now(),
         components: [netbird, warp].into_iter().flatten().collect(),
@@ -391,5 +420,6 @@ pub fn snapshot() -> Snapshot {
         policies: config.policies,
         resolvers: config.resolvers,
         issues,
+        unavailable,
     }
 }

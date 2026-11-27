@@ -16,6 +16,8 @@ The local 0.1.0 preview was exercised with both services running, NetBird 0.79.0
 | Effective DNS policy changes | The timeline records a change, and the DNS inspector lists the resulting configuration or an explicit collector error. |
 | Explicit TCP test | Use one known listening port and one closed port. Confirm that the outcomes are shown without attributing a timeout to a specific device. |
 | Snapshot and report | Save and reopen a live snapshot. Download a redacted report and load it in the browser demo. Confirm the topology and probe results are present and machine identifiers are absent. |
-| Client data unavailable | Windows evidence remains usable and the unavailable collector is reported. |
+| Client data unavailable | Available Windows evidence remains visible. A failed collector is reported without adding a configuration change to the timeline. |
 
 Publish a Windows installer, SHA-256 checksum, signing status, browser demo, and a short recording of the background-service scenario. Document the actual environments tested before promoting the preview.
+
+To host the static browser demo on GitHub Pages, select **GitHub Actions** as the publishing source in the repository Pages settings, then run **Publish the browser demo** from `main`. The workflow uploads the Vite build from `dist`, which contains synthetic sample data and reads imported reports locally in the browser.

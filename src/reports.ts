@@ -1,4 +1,5 @@
 import type { Report, Route } from './model';
+import { evidenceSections } from './model.ts';
 
 const LIMIT = 2 * 1024 * 1024;
 type Guard = (value: unknown) => boolean;
@@ -38,6 +39,10 @@ const validReport = record({
 export function parseReport(value: unknown): Report {
   if (!validReport(value)) throw new Error('Unsupported or incomplete RouteDoctor report.');
   const report = value as Report;
+  if (Object.hasOwn(report.snapshot, 'unavailable') &&
+      !list((entry) => evidenceSections.some((section) => section === entry), evidenceSections.length)(report.snapshot.unavailable)) {
+    throw new Error('Report contains invalid collector coverage.');
+  }
   const unique = (items: unknown[]) => new Set(items).size === items.length;
   if (!unique(report.snapshot.adapters.map((a) => a.index)) ||
       !unique(report.snapshot.components.map((c) => c.id)) ||
@@ -93,6 +98,7 @@ export function redact(report: Report): Report {
       policies: report.snapshot.policies.map((p) => ({ namespace: namespace(p.namespace), servers: p.servers.map(address) })),
       resolvers: report.snapshot.resolvers.map((r) => ({ interfaceIndex: r.interfaceIndex, servers: r.servers.map(address) })),
       issues: report.snapshot.issues.length ? ['Some collectors reported unavailable evidence.'] : [],
+      ...(report.snapshot.unavailable && { unavailable: [...report.snapshot.unavailable] }),
     },
     inspection: report.inspection && {
       time: time(report.inspection.time), host: 'Selected destination', port: null,

@@ -6,6 +6,7 @@ A Windows desktop map for inspecting background VPN services, local route decisi
 - Inspect a destination by hostname, address, or URL. RouteDoctor shows Windows' route selection and competing routes. Use **Test TCP** to check a supplied port.
 - Watch a chosen target while the app is open. Save an observation locally or export a redacted report for someone else to open in a browser.
 - The browser demo includes three simulated cases. Try an overlapping subnet, a more-specific route, and a split DNS change.
+- The session timeline requires evidence from both observations before reporting a configuration change, so a collector failure does not appear as a removed route.
 
 The Windows x64 installer is unsigned. The browser demo is a static site served from the contents of the demo ZIP.
 

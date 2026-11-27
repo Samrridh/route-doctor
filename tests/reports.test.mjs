@@ -40,3 +40,20 @@ test('session detects a background state transition without treating list order 
   assert.deepEqual(changesBetween(before, { ...before, components, routes }).map((change) => change.label),
     ['VPN service or client state changed']);
 });
+
+test('a failed collector is not a network change, while an observed empty result is', () => {
+  const before = sample.snapshot;
+  const missing = { ...before, routes: [], policies: [], unavailable: ['routes', 'policies'] };
+  assert.deepEqual(changesBetween(before, missing), []);
+  assert.deepEqual(changesBetween(missing, before), []);
+  assert.deepEqual(changesBetween(before, { ...missing, unavailable: [] }).map(({ label }) => label), [
+    'Windows routing table changed',
+    'Windows DNS settings changed',
+  ]);
+  assert.deepEqual(changesBetween(before, { ...missing, resolvers: [] }).map(({ label }) => label), [
+    'Windows DNS settings changed',
+  ]);
+  const report = redact({ ...sample, snapshot: missing });
+  assert.deepEqual(parseReport(report).snapshot.unavailable, missing.unavailable);
+  assert.throws(() => parseReport({ ...report, snapshot: { ...missing, unavailable: [null] } }), /collector coverage/);
+});

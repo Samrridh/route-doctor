@@ -10,6 +10,8 @@ Think only WARP is running? RouteDoctor can surface NetBird's background service
 
 The browser build opens a simulated NetBird and WARP incident. Select **Inspect destination** to see why Wi-Fi takes precedence, then select the NetBird node to see what the client reports. The case selector also includes a more-specific route and a DNS policy change. Use **Open report** to load an exported JSON report. File contents stay in the browser.
 
+[Watch the sample walkthrough](docs/preview-walkthrough.webm).
+
 Run from source with Node.js 24, npm, stable Rust, Microsoft C++ Build Tools, and WebView2 on Windows 11 x64. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```powershell
