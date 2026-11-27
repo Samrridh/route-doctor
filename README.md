@@ -31,6 +31,8 @@ Use `npm run dev` for the browser demo or `npm run build` to generate the static
 
 A Windows route lookup describes RouteDoctor's local route decision. It does not verify a particular application's path, the path inside a VPN provider, or whether a firewall caused a timeout. Coverage depends on the Windows and client versions. See [the validation checklist](docs/preview-validation.md).
 
+To compare a working and failing connection, test the destination and select **Pin baseline**. Reproduce the problem, refresh, then test the same destination and port. **Before and after** shows the route and DNS differences and both connection results. Save or export the report to keep the comparison.
+
 Network changes stay in memory until you save a snapshot. The desktop app stores saved reports in its app data folder and provides deletion through **Saved**. Export redacts names and IPs by default. Review the preview before sharing. There is no account or telemetry.
 
 ## Contribute

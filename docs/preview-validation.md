@@ -6,6 +6,8 @@ The local 0.1.0 preview was exercised with both services running, NetBird 0.79.0
 
 The packaged inspector also matched the installed WARP client's split tunnel and DNS fallback entries and masked them in its export preview. NetBird DNS groups were verified with simulated status because the idle client reported none.
 
+The rebuilt desktop app kept a successful TCP check in a pinned baseline and showed a refusal after its loopback test listener closed. The browser demo replayed a redacted before/after report and retained both outcomes and the route difference.
+
 | Scenario | Expected result |
 | --- | --- |
 | Neither client installed | The map shows Windows route and DNS evidence. |
@@ -20,6 +22,7 @@ The packaged inspector also matched the installed WARP client's split tunnel and
 | Effective DNS policy changes | The timeline records a change, and the DNS inspector lists the resulting configuration or an explicit collector error. |
 | Explicit TCP test | Use one known listening port and one closed port. Confirm that the outcomes are shown without attributing a timeout to a specific device. |
 | Snapshot and report | Save and reopen a live snapshot. Download a redacted report and load it in the browser demo. Confirm the topology and probe results are present and machine identifiers are absent. |
+| Baseline comparison | Test a controlled service, pin the baseline, then repeat the test after the service stops. Compare the outcome side by side. Export and reopen the redacted comparison, and check that both observations use consistent aliases. Use the more-specific route sample to inspect a route change. |
 | Client data unavailable | Available Windows evidence remains visible. A failed collector is reported without adding a configuration change to the timeline. |
 
 Publish a Windows installer, SHA-256 checksum, signing status, browser demo, and a short recording of the background-service scenario. Document the actual environments tested before promoting the preview.

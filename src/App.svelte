@@ -3,14 +3,16 @@
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import NetworkMap from './NetworkMap.svelte';
   import RouteList from './RouteList.svelte';
+  import Comparison from './Comparison.svelte';
   import { changesBetween, demos, overlappingRoutes, policyMatches, reportName, sample } from './model';
-  import type { Change, Inspection, Report, Snapshot } from './model';
+  import type { Baseline, Change, Inspection, Report, Snapshot } from './model';
   import { downloadReport, importReport, parseReport, redact } from './reports';
 
   const desktop = isTauri();
   let snapshot = $state<Snapshot | null>(null);
   let inspection = $state<Inspection | null>(null);
   let changes = $state<Change[]>([]);
+  let pinned = $state.raw<Baseline | null>(null);
   let replay = $state<Report | null>(desktop ? null : sample);
   let selected = $state(desktop ? 'routes' : 'netbird');
   let demoIndex = $state(0);
@@ -32,6 +34,7 @@
 
   let currentSnapshot = $derived(replay?.snapshot ?? snapshot);
   let currentInspection = $derived(replay ? replay.inspection : inspection);
+  let currentBaseline = $derived(replay ? replay.baseline : pinned);
   let visibleChanges = $derived(replay?.changes ?? changes);
   let expectedInterface = $derived(replay ? replay.expected : expected);
   let component = $derived(currentSnapshot?.components.find((item) => item.id === selected));
@@ -39,7 +42,8 @@
   let currentReport = $derived.by((): Report | null => {
     if (replay) return replay;
     if (!snapshot) return null;
-    return { version: 1, snapshot, inspection, changes, expected, sample: false, redacted: false };
+    return { version: 1, snapshot, inspection, changes, expected, sample: false, redacted: false,
+      ...(pinned && { baseline: pinned }) };
   });
   let reportPreview = $derived(currentReport && (exportRedacted ? redact(currentReport) : currentReport));
   let mismatches = $derived(currentInspection?.addresses.filter(
@@ -127,6 +131,11 @@
     void refresh();
   }
 
+  function pinBaseline() {
+    if (!snapshot || replay) return;
+    pinned = { snapshot: $state.snapshot(snapshot), inspection: $state.snapshot(inspection) };
+  }
+
   async function openFile(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -183,6 +192,7 @@
         (a.tcp ? ' · TCP ' + a.tcp : '')
       ) ?? []),
       ...(report.inspection?.dnsError ? [report.inspection.dnsError] : []),
+      ...(report.baseline ? ['A before/after comparison is included in the JSON report.'] : []),
       'Route selections describe Windows configuration at the time of lookup.',
     ].join('\n');
     try {
@@ -268,6 +278,22 @@
           </div>
           <NetworkMap snapshot={currentSnapshot} inspection={currentInspection} {selected} onselect={(id) => selected = id} />
         </section>
+        {#if currentBaseline || !replay}
+          <section class="panel">
+            <div class="panel-head">
+              <div><h2>Before and after</h2>
+                <p>{currentBaseline ? 'Compare the pinned observation with the latest one' : 'Pin a snapshot before changing a VPN or network setting.'}</p>
+              </div>
+              {#if !replay}
+                {#if pinned}<button class="quiet" onclick={() => pinned = null}>Clear baseline</button>{/if}
+                <button class="control" onclick={pinBaseline}>{pinned ? 'Replace baseline' : 'Pin baseline'}</button>
+              {/if}
+            </div>
+            {#if currentBaseline}
+              <Comparison before={currentBaseline} after={currentSnapshot} inspection={currentInspection} redacted={replay?.redacted ?? false} />
+            {/if}
+          </section>
+        {/if}
         <section class="panel timeline">
           <div class="panel-head"><div><h2>Session changes</h2><p>{replay ? 'Recorded observations' : 'Changes detected while RouteDoctor is open'}</p></div></div>
           {#each [...visibleChanges].reverse() as change}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { changesBetween, overlappingRoutes, policyMatches, sample } from '../src/model.ts';
+import { changesBetween, compareEvidence, demos, overlappingRoutes, policyMatches, sample } from '../src/model.ts';
 import { importReport, parseReport, redact } from '../src/reports.ts';
 
 test('sample distinguishes route overlap from a default route', () => {
@@ -92,4 +92,34 @@ test('adapter addresses share aliases with source addresses and reject arbitrary
   const changed = { ...observed, adapters: observed.adapters.map((adapter, index) =>
     index === 0 ? { ...adapter, addresses: ['192.0.2.21/24'] } : adapter) };
   assert.deepEqual(changesBetween(observed, changed).map(({ label }) => label), ['Network interfaces changed']);
+});
+
+test('a shared baseline retains route differences and the same destination identity', () => {
+  const original = structuredClone(demos[1].report);
+  const exported = parseReport(redact(parseReport(original)));
+  assert.ok(exported.baseline);
+  assert.equal(exported.baseline.inspection.host, exported.inspection.host);
+  assert.equal(exported.baseline.inspection.addresses[0].address, exported.inspection.addresses[0].address);
+  assert.equal(exported.baseline.inspection.addresses[0].tcp, 'Timed out');
+  assert.equal(exported.inspection.addresses[0].tcp, 'Connected');
+  const { routes } = compareEvidence(exported.baseline.snapshot, exported.snapshot);
+  assert.equal(routes.before.length, 1);
+  assert.equal(routes.after.length, 1);
+  assert.ok(routes.after[0].prefix.endsWith('/32'));
+  original.baseline.inspection.port = 443;
+  const different = redact(original);
+  assert.notEqual(different.baseline.inspection.host, different.inspection.host);
+  const invalid = { ...original, baseline: { ...original.baseline, snapshot: { ...original.baseline.snapshot, unavailable: [null] } } };
+  assert.throws(() => parseReport(invalid), /collector coverage/);
+});
+
+test('comparison preserves healthy DNS evidence when the route collector is unavailable', () => {
+  const before = sample.snapshot;
+  const after = { ...before, routes: [], policies: [], unavailable: ['routes'] };
+  const diff = compareEvidence(before, after);
+  assert.equal(diff.routes, null);
+  assert.deepEqual(diff.policies, { before: before.policies, after: [] });
+  assert.deepEqual(diff.resolvers, { before: [], after: [] });
+  const reordered = before.routes.map((route) => Object.fromEntries(Object.entries(route).reverse()));
+  assert.deepEqual(compareEvidence(before, { ...before, routes: reordered }).routes, { before: [], after: [] });
 });

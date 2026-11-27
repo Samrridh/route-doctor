@@ -1,4 +1,4 @@
-import type { Report, Route } from './model';
+import type { Inspection, Report, Route, Snapshot } from './model';
 import { evidenceSections } from './model.ts';
 
 const LIMIT = 2 * 1024 * 1024;
@@ -36,20 +36,18 @@ const validReport = record({
   changes: list(record({ time, label: string }), 200), expected: nullable(number), redacted: bool, sample: bool,
 });
 
-export function parseReport(value: unknown): Report {
-  if (!validReport(value)) throw new Error('Unsupported or incomplete RouteDoctor report.');
-  const report = value as Report;
-  if (Object.hasOwn(report.snapshot, 'unavailable') &&
-      !list((entry) => evidenceSections.some((section) => section === entry), evidenceSections.length)(report.snapshot.unavailable)) {
+function validateSnapshot(data: Snapshot) {
+  if (Object.hasOwn(data, 'unavailable') &&
+      !list((entry) => evidenceSections.some((section) => section === entry), evidenceSections.length)(data.unavailable)) {
     throw new Error('Report contains invalid collector coverage.');
   }
   const unique = (items: unknown[]) => new Set(items).size === items.length;
-  if (!unique(report.snapshot.adapters.map((a) => a.index)) ||
-      !unique(report.snapshot.components.map((c) => c.id)) ||
-      report.snapshot.components.some((c) => !['netbird', 'warp'].includes(c.id) || !unique(c.interfaces))) {
+  if (!unique(data.adapters.map((a) => a.index)) ||
+      !unique(data.components.map((c) => c.id)) ||
+      data.components.some((c) => !['netbird', 'warp'].includes(c.id) || !unique(c.interfaces))) {
     throw new Error('Report contains invalid or duplicate component identifiers.');
   }
-  for (const component of report.snapshot.components) {
+  for (const component of data.components) {
     const policies: Record<string, Guard> = {
       splitTunnel: record({ mode: (mode) => mode === 'include' || mode === 'exclude', entries: strings }),
       fallbackDomains: strings,
@@ -61,8 +59,20 @@ export function parseReport(value: unknown): Report {
       throw new Error('Report contains invalid client policy evidence.');
     }
   }
-  if (report.snapshot.adapters.some((adapter) => Object.hasOwn(adapter, 'addresses') && !strings(adapter.addresses))) {
+  if (data.adapters.some((adapter) => Object.hasOwn(adapter, 'addresses') && !strings(adapter.addresses))) {
     throw new Error('Report contains invalid adapter addresses.');
+  }
+}
+
+export function parseReport(value: unknown): Report {
+  if (!validReport(value)) throw new Error('Unsupported or incomplete RouteDoctor report.');
+  const report = value as Report;
+  validateSnapshot(report.snapshot);
+  if (Object.hasOwn(report, 'baseline')) {
+    if (!record({ snapshot, inspection: nullable(inspection) })(report.baseline) || !report.baseline) {
+      throw new Error('Report contains an invalid baseline.');
+    }
+    validateSnapshot(report.baseline.snapshot);
   }
   return report;
 }
@@ -85,6 +95,8 @@ export function redact(report: Report): Report {
   const prefix = labels('Prefix');
   const namespace = labels('DNS namespace');
   const tunnelEntry = labels('Tunnel entry');
+  const destination = labels('Destination');
+  const interfaceName = labels('Interface');
   const anchor = report.snapshot.time;
   const base = Date.UTC(2000, 0, 1);
   const time = (value: number) => Math.max(0, base + Math.round((value - anchor) / 1000) * 1000);
@@ -100,16 +112,14 @@ export function redact(report: Report): Report {
     routeMetric: value.routeMetric, interfaceMetric: value.interfaceMetric,
   });
   const allow = (value: string | null, permitted: string[]) => value === null ? null : permitted.includes(value) ? value : 'Details hidden';
-  return {
-    version: 1, sample: report.sample, redacted: true, expected: report.expected,
-    snapshot: {
-      time: time(anchor),
-      adapters: report.snapshot.adapters.map(({ index, up, kind, addresses }, i) => ({
+  const maskSnapshot = (data: Snapshot): Snapshot => ({
+      time: time(data.time),
+      adapters: data.adapters.map(({ index, up, kind, addresses }) => ({
         index, up, kind: allow(kind, ['Wi-Fi', 'Tunnel', 'Ethernet', 'Loopback', 'PPP', 'Network interface'])!,
-        name: 'Interface ' + (i + 1), description: '',
+        name: interfaceName(String(index)), description: '',
         ...(addresses && { addresses: addresses.map(adapterAddress) }),
       })),
-      components: report.snapshot.components.map((c) => ({
+      components: data.components.map((c) => ({
         id: c.id, name: c.id === 'netbird' ? 'NetBird' : 'Cloudflare WARP',
         service: allow(c.service, ['Running', 'Stopped', 'Paused', 'Transitioning', 'Unknown'])!,
         status: allow(c.status, ['Connected', 'Connecting', 'Disconnected', 'Sign-in required', 'Unknown'])!,
@@ -123,23 +133,28 @@ export function redact(report: Report): Report {
           servers: group.servers.map(address), enabled: group.enabled,
         })) }),
       })),
-      routes: report.snapshot.routes.map(route),
-      policies: report.snapshot.policies.map((p) => ({ namespace: namespace(p.namespace), servers: p.servers.map(address) })),
-      resolvers: report.snapshot.resolvers.map((r) => ({ interfaceIndex: r.interfaceIndex, servers: r.servers.map(address) })),
-      issues: report.snapshot.issues.length ? ['Some collectors reported unavailable evidence.'] : [],
-      ...(report.snapshot.unavailable && { unavailable: [...report.snapshot.unavailable] }),
-    },
-    inspection: report.inspection && {
-      time: time(report.inspection.time), host: 'Selected destination', port: null,
-      truncated: report.inspection.truncated, dnsError: report.inspection.dnsError && 'Name lookup was unsuccessful.',
-      addresses: report.inspection.addresses.map((item) => ({
+      routes: data.routes.map(route),
+      policies: data.policies.map((p) => ({ namespace: namespace(p.namespace), servers: p.servers.map(address) })),
+      resolvers: data.resolvers.map((r) => ({ interfaceIndex: r.interfaceIndex, servers: r.servers.map(address) })),
+      issues: data.issues.length ? ['Some collectors reported unavailable evidence.'] : [],
+      ...(data.unavailable && { unavailable: [...data.unavailable] }),
+    });
+  const maskInspection = (data: Inspection | null): Inspection | null => data && {
+      time: time(data.time), host: destination(JSON.stringify([data.host, data.port])), port: null,
+      truncated: data.truncated, dnsError: data.dnsError && 'Name lookup was unsuccessful.',
+      addresses: data.addresses.map((item) => ({
         address: address(item.address), family: item.family, source: ip(item.source),
         selected: item.selected && route(item.selected), alternatives: item.alternatives.map(route),
         decision: item.selected ? 'Windows returned the selected route shown here.' : 'Route selection unavailable.',
         tcp: allow(item.tcp, ['Connected', 'Connection refused', 'Timed out']),
         lookupError: item.lookupError && 'Some route evidence was unavailable.',
       })),
-    },
+    };
+  return {
+    version: 1, sample: report.sample, redacted: true, expected: report.expected,
+    snapshot: maskSnapshot(report.snapshot),
+    inspection: maskInspection(report.inspection),
+    ...(report.baseline && { baseline: { snapshot: maskSnapshot(report.baseline.snapshot), inspection: maskInspection(report.baseline.inspection) } }),
     changes: report.changes.map((change) => ({
       time: time(change.time),
       label: allow(change.label, ['VPN service or client state changed', 'Network interfaces changed',
@@ -151,7 +166,7 @@ export function redact(report: Report): Report {
 
 export function downloadReport(report: Report) {
   const data = JSON.stringify(report, null, 2);
-  if (new Blob([data]).size > LIMIT) throw new Error('This report exceeds 2 MB. Capture a shorter session.');
+  if (new Blob([data]).size > LIMIT) throw new Error('This report exceeds 2 MB. Try clearing the baseline before exporting.');
   const link = document.createElement('a');
   const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
   link.href = url;

@@ -25,9 +25,11 @@ export type Inspection = {
   addresses: AddressResult[];
 };
 export type Change = { time: number; label: string };
+export type Baseline = { snapshot: Snapshot; inspection: Inspection | null };
 export type Report = {
   version: 1; snapshot: Snapshot; inspection: Inspection | null; changes: Change[];
   expected: number | null; sample: boolean; redacted: boolean;
+  baseline?: Baseline;
 };
 
 export const metric = (route: Route) => route.routeMetric === null || route.interfaceMetric === null
@@ -47,8 +49,15 @@ export function overlappingRoutes(item: AddressResult) {
   return item.alternatives.filter((route) => route.interfaceIndex !== selected.interfaceIndex && !route.prefix.endsWith('/0'));
 }
 
+function evidenceKey(item: unknown) {
+  return JSON.stringify(item, (_, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
+  });
+}
+
 export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
-  const signatures = (values: unknown[]) => values.map((v) => JSON.stringify(v)).sort().join('\n');
+  const signatures = (values: unknown[]) => values.map(evidenceKey).sort().join('\n');
   const addressCoverage = [...before.adapters, ...after.adapters].every((adapter) => adapter.addresses !== undefined);
   const sectionsIn = (snapshot: Snapshot, key: EvidenceSection) => key === 'adapters' && !addressCoverage
     ? snapshot.adapters.map(({ index, name, description, kind, up }) => ({ index, name, description, kind, up }))
@@ -66,6 +75,22 @@ export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
   return categories.filter(({ sections }) => sections.some((section) =>
     !unavailable.has(section) && signatures(sectionsIn(before, section)) !== signatures(sectionsIn(after, section))))
     .map(({ name }) => ({ time: after.time, label: name }));
+}
+
+export function evidenceDifference<T>(before: readonly T[], after: readonly T[]) {
+  const missingFrom = (items: readonly T[], comparison: readonly T[]) => {
+    const observed = new Set(comparison.map(evidenceKey));
+    return items.filter((item) => !observed.has(evidenceKey(item)));
+  };
+  return { before: missingFrom(before, after), after: missingFrom(after, before) };
+}
+
+export function compareEvidence(before: Snapshot, after: Snapshot) {
+  const section = <K extends 'routes' | 'policies' | 'resolvers'>(key: K) => {
+    if (before.unavailable?.includes(key) || after.unavailable?.includes(key)) return null;
+    return evidenceDifference<Snapshot[K][number]>(before[key], after[key]);
+  };
+  return { routes: section('routes'), policies: section('policies'), resolvers: section('resolvers') };
 }
 
 const timestamp = Date.UTC(2026, 0, 12, 10, 16);
@@ -129,6 +154,8 @@ const specificRouteSample: Report = {
     }],
   },
   changes: [{ time: timestamp, label: 'Windows routing table changed' }],
+  baseline: { snapshot: { ...sample.snapshot, time: timestamp - 12000 },
+    inspection: sample.inspection && { ...sample.inspection, time: timestamp - 12000 } },
 };
 
 const dnsSample: Report = {
