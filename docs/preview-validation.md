@@ -27,4 +27,6 @@ The rebuilt desktop app kept a successful TCP check in a pinned baseline and sho
 
 Publish a Windows installer, SHA-256 checksum, signing status, browser demo, and a short recording of the background-service scenario. Document the actual environments tested before promoting the preview.
 
+After `npm run bundle` succeeds on Windows, run `pwsh -NoProfile -File scripts/prepare-preview.ps1`. It stages the installer, checksum, demo and walkthrough in `release/`, verifies the installer copy and ZIP contents, and prints the installer’s signing status. The Windows CI job uses the same script.
+
 To host the static browser demo on GitHub Pages, select **GitHub Actions** as the publishing source in the repository Pages settings, then run **Publish the browser demo** from `main`. The workflow uploads the Vite build from `dist`, which contains synthetic sample data and reads imported reports locally in the browser.
