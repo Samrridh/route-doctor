@@ -12,8 +12,9 @@
   "app": {
     "windows": [{
       "title": "RouteDoctor",
-      "width": 1280,
-      "height": 850,
+      "width": 1200,
+      "height": 740,
+      "center": true,
       "minWidth": 800,
       "minHeight": 600
     }],
@@ -24,6 +25,12 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/icon.ico"]
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

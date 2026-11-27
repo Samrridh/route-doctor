@@ -1,16 +1,12 @@
-# RouteDoctor
+# <img src="public/route-doctor.svg" width="32" alt="" /> RouteDoctor
 
 A Windows network explorer that shows which VPN services are running, what routes and DNS settings are configured, and which route Windows selects for a destination.
 
-Think only WARP is running? RouteDoctor can surface NetBird's background service separately from its connection state and the routes associated with its adapter. Pick a destination to see where the local route leads.
-
-![RouteDoctor showing a sample NetBird and WARP setup](docs/preview-screenshot.png)
-
 ## Try it
 
-The browser build opens a simulated NetBird and WARP incident. Select **Inspect destination** to see why Wi-Fi takes precedence, then select the NetBird node to see what the client reports. The case selector also includes a more-specific route and a DNS policy change. Use **Open report** to load an exported JSON report. File contents stay in the browser.
+Run `npm ci` and `npm run dev` to open the browser demo. In **Sample setup**, choose **WARP before and after**. Select **Inspect destination** to see how WARP takes over the route to `1.0.0.1` while Wi-Fi keeps the default route and NetBird stays connected. Open **Changes** to compare the selected interface, DNS configuration, and TCP result side by side. Use **Reports → Export report** to download a redacted copy, then open it with **Reports → Open report**. File contents stay in the browser.
 
-[Watch the sample walkthrough](docs/preview-walkthrough.webm).
+The sample selector also includes overlapping subnets, a more-specific NetBird route, and a DNS policy change.
 
 Run from source with Node.js 24, npm, stable Rust, Microsoft C++ Build Tools, and WebView2 on Windows 11 x64. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
@@ -31,9 +27,9 @@ Use `npm run dev` for the browser demo or `npm run build` to generate the static
 
 A Windows route lookup describes RouteDoctor's local route decision. It does not verify a particular application's path, the path inside a VPN provider, or whether a firewall caused a timeout. Coverage depends on the Windows and client versions. See [the validation checklist](docs/preview-validation.md).
 
-To compare a working and failing connection, test the destination and select **Pin baseline**. Reproduce the problem, refresh, then test the same destination and port. **Before and after** shows the route and DNS differences and both connection results. Save or export the report to keep the comparison.
+In Live, enter a destination and select **Inspect**. Open **Changes → Pin before**, change the network setup, and select **Compare now**. To include TCP reachability, run **Details → Test TCP** before pinning. **Show more** below the graph lists secondary interfaces, including disconnected physical adapters and unrelated virtual links.
 
-Network changes stay in memory until you save a snapshot. The desktop app stores saved reports in its app data folder and provides deletion through **Saved**. Export redacts names and IPs by default. Review the preview before sharing. There is no account or telemetry.
+Network changes stay in memory until you save a snapshot. The desktop app stores saved reports in its app data folder and provides deletion through **Reports**. Export redacts names and IPs by default. Review the preview before sharing. There is no account or telemetry.
 
 ## Contribute
 

@@ -128,7 +128,7 @@ fn explain(selected: &Route, alternatives: &[Route]) -> String {
             "Windows selected one of several equal-length routes. The available metrics do not establish why.".into()
         };
     }
-    if different_iface().any(|r| bits(r) < bits(selected) && bits(r) > 0) {
+    if different_iface().any(|r| bits(r) < bits(selected)) {
         return "A more-specific prefix takes precedence over a broader matching route on another interface.".into();
     }
     "Windows selected this route for the destination.".into()

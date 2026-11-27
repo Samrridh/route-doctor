@@ -1,15 +1,13 @@
 <script lang="ts">
   import type { Snapshot, Inspection } from './model';
+  import { linkState, networkView } from './model';
 
   let { snapshot, inspection, selected, onselect }: {
     snapshot: Snapshot; inspection: Inspection | null; selected: string; onselect: (id: string) => void;
   } = $props();
 
-  let adapters = $derived(snapshot.adapters.filter((a) => a.up && a.kind !== 'Loopback'));
-  let clients = $derived(snapshot.components.filter((c) => c.status === 'Connected'));
-  let offlineAdapters = $derived(snapshot.adapters.filter((a) => !a.up));
-  let offlineClients = $derived(snapshot.components.filter((c) => c.status !== 'Connected'));
-  let selectedRoutes = $derived(new Set(inspection?.addresses.flatMap((result) => result.selected ? [result.selected.interfaceIndex] : [])));
+  let { adapters, clients, otherAdapters, otherClients, selected: selectedRoutes } =
+    $derived(networkView(snapshot, inspection));
   let rows = $derived(Math.max(2, clients.length, adapters.length));
   let mapHeight = $derived(Math.max(244, rows * 86 + 55));
   const py = (index: number) => 96 + index * 86;
@@ -74,7 +72,7 @@
       <div class="column interfaces">
         <span class="column-label">INTERFACES</span>
         {#each adapters as adapter (adapter.index)}
-          <button class:active={selected === 'if-' + adapter.index} onclick={() => onselect('if-' + adapter.index)}>
+          <button title={adapter.name} class:active={selected === 'if-' + adapter.index} onclick={() => onselect('if-' + adapter.index)}>
             <span class="node-icon">{adapter.kind === 'Wi-Fi' ? '◉' : '⌁'}</span>
             <span><b>{adapter.name}</b><small>{selectedRoutes.has(adapter.index) ? 'Selected for destination' : adapter.kind}</small></span>
           </button>
@@ -90,22 +88,22 @@
     <span><i class="association-key"></i> Adapter association</span>
     {#if inspection}<span><i class="selected-key"></i> Route lookup</span>{/if}
   </div>
-  {#if offlineAdapters.length || offlineClients.length}
-    <section class="offline" aria-label="Disconnected and unconfirmed">
-      <h3>Disconnected and unconfirmed</h3>
+  {#if otherAdapters.length || otherClients.length}
+    <details class="offline">
+      <summary>Show more ({otherAdapters.length + otherClients.length})</summary>
       <div class="offline-list">
-        {#each offlineAdapters as adapter (adapter.index)}
-          <button class:active={selected === 'if-' + adapter.index} onclick={() => onselect('if-' + adapter.index)}>
-            <span><b>{adapter.name}</b><small>Interface down</small></span>
+        {#each otherAdapters as adapter (adapter.index)}
+          <button title={adapter.name} class:active={selected === 'if-' + adapter.index} onclick={() => onselect('if-' + adapter.index)}>
+            <span><b>{adapter.name}</b><small>{linkState(adapter)}</small></span>
           </button>
         {/each}
-        {#each offlineClients as component (component.id)}
+        {#each otherClients as component (component.id)}
           <button class:active={selected === component.id} onclick={() => onselect(component.id)}>
             <span><b>{component.name}</b><small>{component.status === 'Unknown' ? 'Connection unconfirmed' : component.status}{component.service === 'Running' ? ' · Service running' : ''}</small></span>
           </button>
         {/each}
       </div>
-    </section>
+    </details>
   {/if}
 </div>
 
@@ -138,8 +136,15 @@
   .legend i.dns { border-top: 2px dotted var(--blue); }
   .legend i.association-key { border-top: 2px dashed var(--muted); }
   .legend i.selected-key { border-color: var(--green); }
-  .offline { border-top: 1px solid var(--border); padding: 12px 16px 16px; }
-  .offline h3 { margin: 0 0 8px; color: var(--muted); }
+  .offline { border-top: 1px solid var(--border); padding: 11px 16px; }
+  .offline summary { margin: 0; font-weight: 600; }
+  .offline[open] summary { margin-bottom: 8px; }
   .offline-list { display: flex; flex-wrap: wrap; gap: 7px; max-height: 155px; overflow: auto; padding: 2px; }
   .offline button { height: auto; min-height: 41px; max-width: 100%; padding: 5px 9px; }
+  @media (max-width: 650px) {
+    .map { min-width: 0; height: auto !important; display: grid; gap: 16px; padding: 14px; }
+    .map svg, .legend { display: none; }
+    .column { position: static; width: auto; gap: 6px; }
+    .column button { height: auto; min-height: 44px; }
+  }
 </style>

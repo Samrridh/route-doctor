@@ -1,7 +1,44 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { changesBetween, compareEvidence, demos, inspectionChanged, overlappingRoutes, policyMatches, sample } from '../src/model.ts';
+import { changesBetween, compareEvidence, demos, inspectionChanged, linkState, networkView, overlappingRoutes, policyMatches, sample } from '../src/model.ts';
 import { importReport, parseReport, redact } from '../src/reports.ts';
+import { warpRuleMatches } from '../src/warpPolicy.ts';
+
+test('the graph hides unrelated virtual links until Windows selects one', () => {
+  const { snapshot, inspection } = structuredClone(sample);
+  const spare = { ...snapshot.adapters.at(-1), index: 29, name: 'Local Area Connection* 2' };
+  snapshot.adapters.push(spare);
+  const first = networkView(snapshot, inspection);
+  assert.deepEqual(first.adapters.map(({ index }) => index), [4, 17, 23]);
+  assert.deepEqual(first.otherAdapters.map(linkState), ['Disconnected', 'Virtual link up', 'Virtual link up']);
+  inspection.addresses[0].selected.interfaceIndex = 27;
+  assert.deepEqual(networkView(snapshot, inspection).adapters.map(({ index }) => index), [4, 17, 23, 27]);
+  const old = structuredClone(sample);
+  old.snapshot.adapters = old.snapshot.adapters.map(({ hardware, mediaState, ...adapter }) => adapter);
+  assert.deepEqual(networkView(parseReport(old).snapshot, null).adapters.map(({ index }) => index), [4, 17, 23]);
+  const redacted = parseReport(redact(sample));
+  assert.deepEqual(networkView(redacted.snapshot, redacted.inspection).adapters.map(({ index }) => index), [4, 17, 23]);
+});
+
+test('WARP rule matches distinguish address families, CIDR ranges, and wildcard subdomains', () => {
+  const warp = { ...sample.snapshot.components[1], splitTunnel: {
+    mode: 'exclude', entries: ['1.0.0.0/24', '2001:db8::/32', '*.example.com', 'exact.example.net', '::ffff:192.0.2.1'],
+  } };
+  const result = (address) => ({ ...sample.inspection.addresses[0], address });
+  assert.deepEqual(warpRuleMatches(warp, 'a.b.Example.COM.', result('1.0.0.7')), ['1.0.0.0/24', '*.example.com']);
+  assert.deepEqual(warpRuleMatches(warp, 'example.com', result('1.0.1.7')), []);
+  assert.deepEqual(warpRuleMatches(warp, 'exact.example.net', result('2001:0DB8:0:1::5')), ['2001:db8::/32', 'exact.example.net']);
+  assert.deepEqual(warpRuleMatches(warp, 'example.net', result('::ffff:c000:201')), ['::ffff:192.0.2.1']);
+});
+
+test('the WARP demo changes the selected interface without changing the default route', () => {
+  const { baseline, inspection, snapshot } = demos.find(({ title }) => title === 'WARP before and after').report;
+  assert.deepEqual(baseline.snapshot.routes.filter((route) => route.prefix.endsWith('/0')),
+    snapshot.routes.filter((route) => route.prefix.endsWith('/0')));
+  assert.equal(baseline.inspection.addresses[0].selected.interfaceIndex, 4);
+  assert.equal(inspection.addresses[0].selected.interfaceIndex, 23);
+  assert.ok(inspectionChanged(baseline.inspection, inspection));
+});
 
 test('sample distinguishes route overlap from a default route', () => {
   const result = sample.inspection.addresses[0];

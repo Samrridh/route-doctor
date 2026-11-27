@@ -14,6 +14,50 @@ mod app {
     use serde::Serialize;
     use serde_json::Value;
     use tauri::Manager;
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+        },
+        UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST},
+        },
+    };
+
+    fn match_caption(hwnd: HWND, theme: tauri::Theme) {
+        let mut contrast = HIGHCONTRASTW::default();
+        contrast.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+        // Theme and caption attributes only affect this app's native window.
+        unsafe {
+            let contrast_known = SystemParametersInfoW(
+                SPI_GETHIGHCONTRAST,
+                contrast.cbSize,
+                (&mut contrast as *mut HIGHCONTRASTW).cast(),
+                0,
+            ) != 0;
+            let system_colors = !contrast_known || contrast.dwFlags & HCF_HIGHCONTRASTON != 0;
+            let dark = theme == tauri::Theme::Dark;
+            let (caption, text) = if system_colors {
+                (u32::MAX, u32::MAX)
+            } else if dark {
+                (0x111111, 0xededed)
+            } else {
+                (0xffffff, 0x171717)
+            };
+            for (attribute, value) in [
+                (
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    u32::from(dark && !system_colors),
+                ),
+                (DWMWA_CAPTION_COLOR, caption),
+                (DWMWA_TEXT_COLOR, text),
+            ] {
+                DwmSetWindowAttribute(hwnd, attribute as u32, (&value as *const u32).cast(), 4);
+            }
+        }
+    }
 
     async fn worker<T: Send + 'static>(
         operation: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -120,6 +164,24 @@ mod app {
 
     pub fn run() {
         tauri::Builder::default()
+            .setup(|app| {
+                if let Some(window) = app.get_webview_window("main") {
+                    if let (Ok(hwnd), Ok(theme)) = (window.hwnd(), window.theme()) {
+                        match_caption(hwnd.0, theme);
+                    }
+                }
+                Ok(())
+            })
+            .on_window_event(|window, event| {
+                if matches!(
+                    event,
+                    tauri::WindowEvent::ThemeChanged(_) | tauri::WindowEvent::Focused(true)
+                ) {
+                    if let (Ok(hwnd), Ok(theme)) = (window.hwnd(), window.theme()) {
+                        match_caption(hwnd.0, theme);
+                    }
+                }
+            })
             .invoke_handler(tauri::generate_handler![
                 snapshot,
                 inspect_target,

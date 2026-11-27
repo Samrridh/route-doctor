@@ -1,4 +1,8 @@
-export type Adapter = { index: number; name: string; description: string; kind: string; up: boolean; addresses?: string[] };
+export type MediaState = 'connected' | 'disconnected' | 'unknown';
+export type Adapter = {
+  index: number; name: string; description: string; kind: string; up: boolean;
+  hardware?: boolean; mediaState?: MediaState; addresses?: string[];
+};
 export type Route = { interfaceIndex: number; prefix: string; nextHop: string | null; routeMetric: number | null; interfaceMetric: number | null };
 export type Component = {
   id: string; name: string; service: string; status: string; mode: string | null;
@@ -34,6 +38,36 @@ export type Report = {
 
 export const metric = (route: Route) => route.routeMetric === null || route.interfaceMetric === null
   ? 'Unknown' : String(route.routeMetric + route.interfaceMetric);
+
+export function networkView(snapshot: Snapshot, inspection: Inspection | null) {
+  const clients = snapshot.components.filter((client) => client.status === 'Connected');
+  const associated = new Set(clients.flatMap((client) => client.interfaces));
+  const selected = new Set(inspection?.addresses.flatMap(({ selected }) => selected ? [selected.interfaceIndex] : []));
+  const adapters = snapshot.adapters.filter((adapter) => {
+    if (adapter.mediaState === 'disconnected') return false;
+    if (selected.has(adapter.index)) return true;
+    if (!adapter.up || adapter.kind === 'Loopback') return false;
+    if (associated.has(adapter.index)) return true;
+    if (adapter.hardware !== undefined) return adapter.hardware && adapter.mediaState === 'connected';
+    return adapter.kind === 'Wi-Fi' || snapshot.routes.some((route) =>
+      route.interfaceIndex === adapter.index && route.prefix.endsWith('/0'));
+  });
+  const visible = new Set(adapters.map(({ index }) => index));
+  return {
+    clients, adapters, selected,
+    otherAdapters: snapshot.adapters.filter(({ index }) => !visible.has(index)).sort((a, b) =>
+      Number(b.hardware === true) - Number(a.hardware === true) ||
+      Number(!!b.addresses?.length) - Number(!!a.addresses?.length)),
+    otherClients: snapshot.components.filter((client) => client.status !== 'Connected'),
+  };
+}
+
+export function linkState(adapter: Adapter) {
+  if (adapter.mediaState === 'disconnected') return 'Disconnected';
+  if (!adapter.up) return 'Down';
+  if (adapter.hardware === false) return 'Virtual link up';
+  return adapter.mediaState === 'connected' ? 'Connected' : 'Link up';
+}
 
 export function policyMatches(host: string, scope: string) {
   if (!host || host.includes(':') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
@@ -123,9 +157,11 @@ export const sample: Report = {
         sources: ['Windows Service Control Manager', 'WARP CLI status', 'WARP CLI settings', 'Adapter name match (inferred association)'] },
     ],
     adapters: [
-      { index: 4, name: 'Wi-Fi', description: 'Physical network adapter', kind: 'Wi-Fi', up: true, addresses: ['192.168.50.21/24'] },
-      { index: 17, name: 'NetBird Tunnel', description: 'NetBird virtual adapter', kind: 'Tunnel', up: true, addresses: ['100.64.0.48/16'] },
-      { index: 23, name: 'Cloudflare WARP', description: 'Cloudflare virtual adapter', kind: 'Tunnel', up: true },
+      { index: 4, name: 'Wi-Fi', description: 'Physical network adapter', kind: 'Wi-Fi', up: true, hardware: true, mediaState: 'connected', addresses: ['192.168.50.21/24'] },
+      { index: 17, name: 'NetBird Tunnel', description: 'NetBird virtual adapter', kind: 'Tunnel', up: true, hardware: false, mediaState: 'connected', addresses: ['100.64.0.48/16'] },
+      { index: 23, name: 'Cloudflare WARP', description: 'Cloudflare virtual adapter', kind: 'Tunnel', up: true, hardware: false, mediaState: 'connected' },
+      { index: 25, name: 'Ethernet', description: 'Physical network adapter', kind: 'Ethernet', up: false, hardware: true, mediaState: 'disconnected' },
+      { index: 27, name: 'vEthernet (WSL)', description: 'Virtual network adapter', kind: 'Ethernet', up: true, hardware: false, mediaState: 'connected' },
     ],
     routes: [wifiRoute, netbirdRoute, warpRoute],
     policies: [{ namespace: '.home.example', servers: ['100.64.0.10'] }],
@@ -187,8 +223,42 @@ const dnsSample: Report = {
   changes: [{ time: timestamp, label: 'Windows DNS settings changed' }],
 };
 
+const publicIp = '1.0.0.1';
+const defaultWiFi: Route = { ...wifiRoute, prefix: '0.0.0.0/0', nextHop: '192.168.50.1' };
+const warpSpecific: Route = { ...warpRoute, prefix: '0.0.0.0/5' };
+const beforeWarp: Snapshot = {
+  ...sample.snapshot, time: timestamp - 12000,
+  routes: [defaultWiFi, netbirdRoute],
+  resolvers: [{ interfaceIndex: 4, servers: ['192.168.50.1'] }],
+  components: sample.snapshot.components.map((client) =>
+    client.id === 'warp' ? { ...client, status: 'Disconnected' } : client),
+  adapters: sample.snapshot.adapters.map((adapter) =>
+    adapter.index === 23 ? { ...adapter, up: false, mediaState: 'disconnected' } : adapter),
+};
+const warpBeforeInspection: Inspection = {
+  time: beforeWarp.time, host: publicIp, port: 443, dnsError: null, truncated: false,
+  addresses: [{ address: publicIp, family: 4, selected: defaultWiFi, source: '192.168.50.21',
+    alternatives: [], decision: 'Windows selected the Wi-Fi default route.', lookupError: null, tcp: 'Connected' }],
+};
+const warpComparisonSample: Report = {
+  ...sample, expected: null,
+  snapshot: {
+    ...sample.snapshot, routes: [defaultWiFi, netbirdRoute, warpSpecific],
+    components: sample.snapshot.components.map((client) => client.id === 'warp'
+      ? { ...client, splitTunnel: { mode: 'include', entries: ['1.0.0.0/24'] } } : client),
+  },
+  inspection: {
+    ...warpBeforeInspection, time: timestamp,
+    addresses: [{ ...warpBeforeInspection.addresses[0], selected: warpSpecific, source: null,
+      alternatives: [defaultWiFi], decision: 'WARP has a more-specific route for this address than the Wi-Fi default route.' }],
+  },
+  changes: [{ time: timestamp, label: 'Cloudflare WARP connected and the destination route changed' }],
+  baseline: { snapshot: beforeWarp, inspection: warpBeforeInspection },
+};
+
 export const demos = [
   { title: 'Overlapping subnets', report: sample },
   { title: 'More-specific route', report: specificRouteSample },
   { title: 'DNS policy change', report: dnsSample },
+  { title: 'WARP before and after', report: warpComparisonSample },
 ];

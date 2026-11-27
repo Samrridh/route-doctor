@@ -4,9 +4,10 @@
   import NetworkMap from './NetworkMap.svelte';
   import RouteList from './RouteList.svelte';
   import Comparison from './Comparison.svelte';
-  import { changesBetween, demos, inspectionChanged, overlappingRoutes, policyMatches, reportName, sample } from './model';
+  import { changesBetween, demos, inspectionChanged, linkState, networkView, overlappingRoutes, policyMatches, reportName, sample } from './model';
   import type { Baseline, Change, Inspection, Report, Snapshot } from './model';
   import { downloadReport, importReport, parseReport, redact } from './reports';
+  import { warpRuleMatches } from './warpPolicy';
 
   const desktop = isTauri();
   let snapshot = $state<Snapshot | null>(null);
@@ -25,7 +26,7 @@
   let message = $state('');
   let fileInput: HTMLInputElement;
   let dialog: HTMLDialogElement;
-  let dialogMode = $state<'export' | 'saved'>('export');
+  let dialogMode = $state<'reports' | 'export'>('reports');
   let exportRedacted = $state(true);
   let saved = $state<{ id: number; savedAt: number }[]>([]);
   let epoch = 0;
@@ -49,7 +50,10 @@
   let mismatches = $derived(currentInspection?.addresses.filter(
     (item) => item.selected && expectedInterface !== null && item.selected.interfaceIndex !== expectedInterface
   ) ?? []);
-  let connectedClients = $derived(currentSnapshot?.components.filter((c) => c.status === 'Connected') ?? []);
+  let graph = $derived(currentSnapshot && networkView(currentSnapshot, currentInspection));
+  let warp = $derived(currentSnapshot?.components.find((item) => item.id === 'warp'));
+  let canCompare = $derived(pinned?.inspection && inspection &&
+    pinned.inspection.host === inspection.host && pinned.inspection.port === inspection.port);
   const clock = (value: number) => new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(value);
   const date = (value: number) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(value);
 
@@ -57,10 +61,11 @@
     message = error instanceof Error ? error.message : String(error);
   }
 
-  async function refresh(forceInspection = false) {
+  async function refresh(forceInspection = false, compareTcp = false) {
     if (!desktop || replay || refreshing) return;
     refreshing = true;
     const run = epoch;
+    const revision = targetRevision;
     try {
       const fresh = await invoke<Snapshot>('snapshot');
       if (run !== epoch) return;
@@ -70,8 +75,8 @@
       if (selected.startsWith('if-') && !fresh.adapters.some((a) => 'if-' + a.index === selected)) selected = 'routes';
       if (['netbird', 'warp'].includes(selected) && !fresh.components.some((c) => c.id === selected)) selected = 'routes';
       const watchDue = watch && Date.now() - lastWatch >= 30000;
-      if (watchDue || (inspection && (forceInspection || observedChanges.length))) {
-        await runInspection(watchDue && watchTcp, false);
+      if (revision === targetRevision && (watchDue || (inspection && (forceInspection || observedChanges.length)))) {
+        await runInspection(compareTcp || (watchDue && watchTcp), false);
       }
     } catch (error) {
       if (run === epoch) fail(error);
@@ -143,11 +148,12 @@
     try { openReplay(await importReport(file)); } catch (error) { fail(error); }
   }
 
-  async function openSaved() {
-    dialogMode = 'saved';
+  async function openReports() {
+    dialogMode = 'reports';
+    dialog.showModal();
+    if (!desktop) return;
     try {
       saved = await invoke('list_reports');
-      if (!dialog.open) dialog.showModal();
     } catch (error) { fail(error); }
   }
 
@@ -155,6 +161,7 @@
     if (!currentReport || replay) return;
     try {
       await invoke('save_report', { report: $state.snapshot(currentReport) });
+      saved = await invoke('list_reports');
       message = 'Snapshot saved on this computer.';
     } catch (error) { fail(error); }
   }
@@ -174,7 +181,7 @@
   function openExport() {
     dialogMode = 'export';
     exportRedacted = true;
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
   }
 
   async function copySummary() {
@@ -202,16 +209,32 @@
   }
 </script>
 
+{#snippet destinationControls(data: Snapshot)}
+  {#if desktop && !replay}
+    <label for="expected">Expected interface</label>
+    <select class="control" id="expected" bind:value={expected}>
+      <option value={null}>Any interface</option>
+      {#each data.adapters as candidate (candidate.index)}
+        <option value={candidate.index}>{candidate.name}</option>
+      {/each}
+    </select>
+    <button class="control" disabled={!target.trim() || inspecting} type="button" onclick={() => runInspection(true)}>Test TCP</button>
+    {#if inspection}
+      <label class="watch"><input type="checkbox" bind:checked={watch} onchange={() => { lastWatch = Date.now(); }} />
+        Recheck this destination every 30 seconds while open</label>
+    {/if}
+  {/if}
+{/snippet}
+
 <svelte:head><meta name="description" content="RouteDoctor Windows network explorer and local incident viewer." /></svelte:head>
 
 <header class="topbar">
   <div class="top-inner">
-    <div class="brand"><span class="mark">⤴</span> RouteDoctor <span class="divider">/</span><span class="muted product-label">Explorer</span></div>
+    <div class="brand"><img class="mark" src="./route-doctor.svg" alt="" /> RouteDoctor</div>
     <nav aria-label="Workspace">
       {#if desktop}<button class="quiet" class:pressed={!replay} onclick={live}>Live</button>{/if}
       <button class="quiet" class:pressed={!!replay?.sample} onclick={() => { demoIndex = 0; openReplay(sample); }}>Sample setup</button>
-      {#if desktop}<button class="quiet" onclick={openSaved}>Saved</button>{/if}
-      <button class="control" onclick={() => fileInput.click()}>Open report</button>
+      <button class="control" onclick={openReports}>Reports</button>
       <input hidden type="file" accept=".json,application/json" bind:this={fileInput} onchange={openFile} />
     </nav>
   </div>
@@ -219,16 +242,9 @@
 
 <main>
   <section class="intro">
-    <div><div class="eyebrow"><span class="indicator" class:live-dot={!replay && !!snapshot}></span>{replay ? (replay.sample ? 'SAMPLE DATA' : 'SAVED REPORT') : 'LOCAL WINDOWS SESSION'}</div>
-      <h1>Network explorer</h1>
-      <p>See which services, routes, and DNS settings are active on this PC.</p>
-    </div>
+    <h1>{replay ? (replay.sample ? 'Sample setup' : 'Saved report') : 'Network explorer'}</h1>
     <div class="actions">
       {#if desktop && !replay}<button class="control" disabled={refreshing} onclick={() => refresh(true)}>{refreshing ? 'Refreshing…' : '↻ Refresh'}</button>{/if}
-      {#if currentReport}
-        {#if desktop && !replay}<button class="control" onclick={save}>Save snapshot</button>{/if}
-        <button class="control primary" onclick={openExport}>Export report</button>
-      {/if}
     </div>
   </section>
 
@@ -239,20 +255,8 @@
         <input placeholder="Enter a hostname, IP address, or URL" bind:value={target}
           oninput={() => { targetRevision++; watch = false; inspection = null; }} />
       </label>
-      <label class="sr-only" for="expected">Expected interface</label>
-      <select id="expected" bind:value={expected}>
-        <option value={null}>Any interface</option>
-        {#each currentSnapshot?.adapters ?? [] as candidate (candidate.index)}
-          <option value={candidate.index}>Expect {candidate.name}</option>
-        {/each}
-      </select>
       <button class="control primary" disabled={!target.trim() || inspecting} type="submit">{inspecting ? 'Checking…' : 'Inspect'}</button>
-      <button class="control" disabled={!target.trim() || inspecting} type="button" onclick={() => runInspection(true)}>Test TCP</button>
     </form>
-    {#if inspection}
-      <label class="watch"><input type="checkbox" bind:checked={watch} onchange={() => { lastWatch = Date.now(); }} />
-        Recheck this destination every 30 seconds while open</label>
-    {/if}
   {:else if replay}
     <div class="replay-bar panel">
       <span class="replay-icon">◫</span>
@@ -272,28 +276,38 @@
       <div class="left-stack">
         <section class="panel">
           <div class="panel-head">
-            <div><h2>Connected network</h2><p>{connectedClients.length} connected VPN {connectedClients.length === 1 ? 'client' : 'clients'} · {currentSnapshot.adapters.filter((a) => a.up && a.kind !== 'Loopback').length} interfaces up</p></div>
+            <div><h2>Connected network</h2><p>{graph?.clients.length ?? 0} connected {graph?.clients.length === 1 ? 'VPN' : 'VPNs'} · {graph?.adapters.length ?? 0} {graph?.adapters.length === 1 ? 'interface' : 'interfaces'} shown</p></div>
             <span class="timestamp mono">{replay?.redacted ? 'REDACTED' : clock(currentSnapshot.time)}</span>
           </div>
           <NetworkMap snapshot={currentSnapshot} inspection={currentInspection} {selected} onselect={(id) => selected = id} />
         </section>
+      </div>
+      <details class="panel changes">
+        <summary class="panel-disclosure">Changes</summary>
         {#if currentBaseline || !replay}
-          <section class="panel">
+          <section>
             <div class="panel-head">
               <div><h2>Before and after</h2>
                 <p>{currentBaseline ? 'Compare the pinned observation with the latest one' : 'Pin a snapshot before changing a VPN or network setting.'}</p>
               </div>
               {#if !replay}
-                {#if pinned}<button class="quiet" onclick={() => pinned = null}>Clear baseline</button>{/if}
-                <button class="control" onclick={pinBaseline}>{pinned ? 'Replace baseline' : 'Pin baseline'}</button>
+                <div class="actions comparison-actions">
+                  {#if pinned}
+                    <button class="quiet" onclick={() => pinned = null}>Clear baseline</button>
+                    <button class="control primary" disabled={!canCompare || refreshing || inspecting}
+                      onclick={() => refresh(true, pinned?.inspection?.addresses.some((address) => address.tcp !== null) ?? false)}>Compare now</button>
+                  {/if}
+                  <button class="control" disabled={!inspection || inspecting || refreshing} onclick={pinBaseline}>{pinned ? 'Replace baseline' : 'Pin before'}</button>
+                </div>
               {/if}
             </div>
+            {#if !replay && pinned && !canCompare}<p class="comparison-hint muted">Inspect the pinned destination and port to compare it.</p>{/if}
             {#if currentBaseline}
               <Comparison before={currentBaseline} after={currentSnapshot} inspection={currentInspection} redacted={replay?.redacted ?? false} />
             {/if}
           </section>
         {/if}
-        <section class="panel timeline">
+        <section class="timeline">
           <div class="panel-head"><div><h2>Session changes</h2><p>{replay ? 'Recorded observations' : 'Changes detected while RouteDoctor is open'}</p></div></div>
           {#each [...visibleChanges].reverse() as change}
             <div class="event"><time class="mono">{clock(change.time)}</time><span>{change.label}</span></div>
@@ -301,7 +315,7 @@
             <p class="empty muted">No changes observed yet.</p>
           {/each}
         </section>
-      </div>
+      </details>
 
       <aside class="panel inspector" aria-label="Evidence inspector">
         <div class="panel-head">
@@ -372,7 +386,7 @@
             {/if}
           {:else if adapter}
             <div class="fact"><span>Interface type</span><strong>{adapter.kind}</strong></div>
-            <div class="fact"><span>Link state</span><strong>{adapter.up ? 'Up' : 'Down'}</strong></div>
+            <div class="fact"><span>Link state</span><strong>{linkState(adapter)}</strong></div>
             <p class="muted">{adapter.description}</p>
             <h3>Windows IP addresses</h3>
             {#each adapter.addresses ?? [] as address}<span class="token mono">{address}</span>
@@ -397,26 +411,47 @@
               <div class="notice"><b>Windows selected a different interface</b><p>Check overlapping routes and the intended VPN’s route configuration.</p></div>
             {/if}
             {#each currentInspection.addresses as result}
+              {@const chosen = result.selected}
+              {@const interfaceName = chosen && (currentSnapshot.adapters.find((a) => a.index === chosen.interfaceIndex)?.name ?? 'Interface ' + chosen.interfaceIndex)}
+              {@const rules = warp && !replay?.redacted ? warpRuleMatches(warp, currentInspection.host, result) : []}
               <section class="result">
-                <div class="result-top"><span class="mono">IPv{result.family} · {result.address}</span>{#if result.tcp}<span class="badge">{result.tcp}</span>{/if}</div>
+                <div class="result-top"><strong>{interfaceName ?? 'Route unavailable'}</strong>{#if result.tcp}<span class="badge">TCP · {result.tcp}</span>{/if}</div>
+                <small class="mono muted">IPv{result.family} · {result.address}{chosen ? ' · ' + chosen.prefix : ''}</small>
                 <p>{result.decision}</p>
-                {#if result.source}<p class="muted mono">Source {result.source}</p>{/if}
-                {#if result.selected}<RouteList routes={[result.selected]} adapters={currentSnapshot.adapters} />{/if}
                 {#if result.lookupError}<p class="muted">{result.lookupError}</p>{/if}
-                {#if overlappingRoutes(result).length}
-                  <p class="muted">Other interfaces have routes covering this address. Check whether the selected interface reaches the network you intended.</p>
+                {#if rules.length}
+                  <p class="muted">WARP {warp?.splitTunnel?.mode === 'include' ? 'include' : 'exclude'} rule matches <span class="mono">{rules.join(', ')}</span>.</p>
                 {/if}
-                {#if result.alternatives.length}<details><summary>Other matching routes ({result.alternatives.length})</summary><RouteList routes={result.alternatives} adapters={currentSnapshot.adapters} /></details>{/if}
+                {#if chosen || result.alternatives.length || result.source}
+                  <details><summary>Route details</summary>
+                    {#if result.source}<p class="muted mono">Source {result.source}</p>{/if}
+                    {#if chosen}<RouteList routes={[chosen]} adapters={currentSnapshot.adapters} />{/if}
+                    {#if overlappingRoutes(result).length}<p class="muted">Other interfaces have routes covering this address.</p>{/if}
+                    {#if result.alternatives.length}<h3>Other matching routes ({result.alternatives.length})</h3><RouteList routes={result.alternatives} adapters={currentSnapshot.adapters} />{/if}
+                  </details>
+                {/if}
               </section>
             {/each}
             {#if currentInspection.truncated}<p class="muted">Showing up to four addresses per family.</p>{/if}
-            {#if !replay?.redacted}
-              {#each currentSnapshot.policies.filter((p) => policyMatches(currentInspection?.host ?? '', p.namespace)) as policy}
-                <div class="fact"><div><strong>Configured DNS policy</strong><small>{policy.namespace} · {policy.servers.join(', ') || 'No server listed'}</small></div></div>
-              {/each}
+            {#if warp}
+              <p class="muted">WARP · {warp.status} · {warp.mode ?? 'Mode unknown'}</p>
+              {#if warp.mode === 'DNS only'}<p class="muted">DNS-only mode handles DNS and leaves IP routing to Windows.</p>{/if}
+              {#if !warp.splitTunnel}<p class="muted">WARP split-tunnel policy · Unknown</p>
+              {:else if !replay?.redacted && !currentInspection.addresses.length}
+                {@const domainRules = warpRuleMatches(warp, currentInspection.host)}
+                {#if domainRules.length}<p class="muted">WARP {warp.splitTunnel.mode} rule matches <span class="mono">{domainRules.join(', ')}</span>.</p>{/if}
+              {/if}
             {/if}
-            <p class="muted">Windows chooses a route for each address. A more-specific VPN route can take precedence even when the default route stays the same.</p>
-            <p class="muted">A TCP timeout alone does not identify the blocking device or software.</p>
+            <details class="destination-details">
+              <summary>Details</summary>
+              {#if !replay?.redacted}
+                {#each currentSnapshot.policies.filter((p) => policyMatches(currentInspection?.host ?? '', p.namespace)) as policy}
+                  <div class="fact"><div><strong>Configured DNS policy</strong><small>{policy.namespace} · {policy.servers.join(', ') || 'No server listed'}</small></div></div>
+                {/each}
+              {/if}
+              <p class="muted">Windows chooses a route for each address. A more-specific VPN route can take precedence while the default route stays the same.</p>
+              {@render destinationControls(currentSnapshot)}
+            </details>
           {:else}
             <p class="muted">Enter a destination to see Windows’ selected route and compare it with other matching routes.</p>
             {#if currentInspection}<button class="control" onclick={() => selected = 'target'}>Show destination lookup</button>{/if}
@@ -424,6 +459,12 @@
             <p class="muted">A destination lookup checks whether a more-specific route takes precedence.</p>
             <RouteList routes={currentSnapshot.routes.filter((r) => r.prefix.endsWith('/0'))} adapters={currentSnapshot.adapters} />
             <details><summary>All Windows routes</summary><RouteList routes={currentSnapshot.routes} adapters={currentSnapshot.adapters} /></details>
+          {/if}
+          {#if desktop && !replay && selected === 'routes'}
+            <details class="destination-details">
+              <summary>Details</summary>
+              {@render destinationControls(currentSnapshot)}
+            </details>
           {/if}
           {#if currentSnapshot.issues.length}
             <details><summary>Unavailable evidence ({currentSnapshot.issues.length})</summary>
@@ -444,12 +485,20 @@
 {/if}
 
 <dialog bind:this={dialog} aria-labelledby="dialog-title">
-  <div class="panel-head"><h2 id="dialog-title">{dialogMode === 'saved' ? 'Saved reports' : 'Export report'}</h2><button class="quiet" aria-label="Close" onclick={() => dialog.close()}>×</button></div>
+  <div class="panel-head"><h2 id="dialog-title">{dialogMode === 'reports' ? 'Reports' : 'Export report'}</h2><button class="quiet" aria-label="Close" onclick={() => dialog.close()}>×</button></div>
   <div class="modal-body">
-    {#if dialogMode === 'saved'}
-      {#each saved as item (item.id)}
-        <div class="fact"><button class="quiet" onclick={() => readSaved(item.id)}>{date(item.savedAt)}</button><button class="quiet" onclick={() => removeSaved(item.id)}>Delete</button></div>
-      {:else}<p class="muted">No snapshots saved on this computer.</p>{/each}
+    {#if dialogMode === 'reports'}
+      <div class="actions report-actions">
+        <button class="control" onclick={() => fileInput.click()}>Open report</button>
+        {#if desktop && !replay}<button class="control" disabled={!currentReport} onclick={save}>Save snapshot</button>{/if}
+        <button class="control primary" disabled={!currentReport} onclick={openExport}>Export report</button>
+      </div>
+      {#if desktop}
+        <h3>Saved snapshots</h3>
+        {#each saved as item (item.id)}
+          <div class="fact"><button class="quiet" onclick={() => readSaved(item.id)}>{date(item.savedAt)}</button><button class="quiet" onclick={() => removeSaved(item.id)}>Delete</button></div>
+        {:else}<p class="muted">No snapshots saved on this computer.</p>{/each}
+      {/if}
     {:else if reportPreview}
       <label class="watch"><input type="checkbox" bind:checked={exportRedacted} /> Redact addresses, names, exact times, and raw descriptions</label>
       <p class="muted">{reportPreview.snapshot.components.length} components · {reportPreview.snapshot.routes.length} routes · {reportPreview.changes.length} session changes</p>

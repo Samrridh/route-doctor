@@ -9,6 +9,8 @@
 
   let differences = $derived(compareEvidence(before.snapshot, after));
   let changes = $derived(changesBetween(before.snapshot, after));
+  let dnsChanges = $derived((differences.policies?.before.length ?? 0) + (differences.policies?.after.length ?? 0) +
+    (differences.resolvers?.before.length ?? 0) + (differences.resolvers?.after.length ?? 0));
   let sameTarget = $derived(before.inspection !== null && inspection !== null &&
     before.inspection.host === inspection.host && before.inspection.port === inspection.port);
   const formatTime = (time: number) => new Date(time).toLocaleTimeString();
@@ -30,7 +32,7 @@
       <div><strong class="mono">IPv{item.family} · {item.address}</strong>
         <small>{selection(snapshot, item)}</small>
       </div>
-      <span>{item.tcp ? 'TCP ' + item.tcp : 'No TCP check'}</span>
+      {#if item.tcp}<span>TCP {item.tcp}</span>{/if}
     </div>
   {/each}
   {#if data.truncated}<small class="muted">Some resolved addresses were omitted from this lookup.</small>{/if}
@@ -47,7 +49,8 @@
       <div><h4>Baseline</h4>{@render targetObservation(before.inspection, before.snapshot)}</div>
       <div><h4>Latest</h4>{@render targetObservation(inspection, after)}</div>
     </div>
-    <p class="muted">The lookup and TCP results describe their own observation times.</p>
+    <div class="fact"><strong>Windows DNS configuration</strong><span>{dnsChanges ? 'Changed' :
+      differences.policies && differences.resolvers ? 'Unchanged' : 'Evidence incomplete'}</span></div>
   {:else if before.inspection || inspection}
     <p class="muted">Run a lookup for the same destination and port in both observations to compare connection results.</p>
   {/if}

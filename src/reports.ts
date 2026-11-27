@@ -59,8 +59,11 @@ function validateSnapshot(data: Snapshot) {
       throw new Error('Report contains invalid client policy evidence.');
     }
   }
-  if (data.adapters.some((adapter) => Object.hasOwn(adapter, 'addresses') && !strings(adapter.addresses))) {
-    throw new Error('Report contains invalid adapter addresses.');
+  if (data.adapters.some((adapter) =>
+    (Object.hasOwn(adapter, 'addresses') && !strings(adapter.addresses)) ||
+    (Object.hasOwn(adapter, 'hardware') && !bool(adapter.hardware)) ||
+    (Object.hasOwn(adapter, 'mediaState') && !['connected', 'disconnected', 'unknown'].some((state) => state === adapter.mediaState)))) {
+    throw new Error('Report contains invalid adapter evidence.');
   }
 }
 
@@ -114,10 +117,12 @@ export function redact(report: Report): Report {
   const allow = (value: string | null, permitted: string[]) => value === null ? null : permitted.includes(value) ? value : 'Details hidden';
   const maskSnapshot = (data: Snapshot): Snapshot => ({
       time: time(data.time),
-      adapters: data.adapters.map(({ index, up, kind, addresses }) => ({
+      adapters: data.adapters.map(({ index, up, kind, addresses, hardware, mediaState }) => ({
         index, up, kind: allow(kind, ['Wi-Fi', 'Tunnel', 'Ethernet', 'Loopback', 'PPP', 'Network interface'])!,
         name: interfaceName(String(index)), description: '',
         ...(addresses && { addresses: addresses.map(adapterAddress) }),
+        ...(hardware !== undefined && { hardware }),
+        ...(mediaState !== undefined && { mediaState }),
       })),
       components: data.components.map((c) => ({
         id: c.id, name: c.id === 'netbird' ? 'NetBird' : 'Cloudflare WARP',

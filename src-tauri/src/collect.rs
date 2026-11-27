@@ -486,6 +486,8 @@ mod tests {
             description: String::new(),
             kind: "Tunnel".into(),
             up: true,
+            hardware: false,
+            media_state: crate::network::MediaState::Connected,
             addresses: Some(vec!["100.64.0.48/16".into()]),
         };
         let status = serde_json::json!({"netbirdIp":"100.64.0.48/32"});

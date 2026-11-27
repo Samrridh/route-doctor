@@ -6,7 +6,13 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST},
-    NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
+    NetworkManagement::{
+        IpHelper::*,
+        Ndis::{
+            IfOperStatusUp, MediaConnectStateConnected as MEDIA_CONNECTED,
+            MediaConnectStateDisconnected as MEDIA_DISCONNECTED,
+        },
+    },
     Networking::WinSock::*,
     System::Services::*,
 };
@@ -19,8 +25,18 @@ pub struct Adapter {
     pub description: String,
     pub kind: String,
     pub up: bool,
+    pub hardware: bool,
+    pub media_state: MediaState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub addresses: Option<Vec<String>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaState {
+    Connected,
+    Disconnected,
+    Unknown,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -84,6 +100,13 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
             }
             .into(),
             up: row.OperStatus == IfOperStatusUp,
+            // HardwareInterface is the first bit in MIB_IF_ROW2.InterfaceAndOperStatusFlags.
+            hardware: row.InterfaceAndOperStatusFlags._bitfield & 1 != 0,
+            media_state: match row.MediaConnectState {
+                MEDIA_CONNECTED => MediaState::Connected,
+                MEDIA_DISCONNECTED => MediaState::Disconnected,
+                _ => MediaState::Unknown,
+            },
             addresses: None,
         })
         .collect();
