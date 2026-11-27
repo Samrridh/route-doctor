@@ -35,6 +35,33 @@ pub struct Component {
     pub peer_summary: Option<String>,
     pub interfaces: Vec<u32>,
     pub sources: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_tunnel: Option<SplitTunnel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_domains: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_groups: Option<Vec<DnsGroup>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitTunnel {
+    pub mode: SplitTunnelMode,
+    pub entries: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SplitTunnelMode {
+    Include,
+    Exclude,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DnsGroup {
+    pub domains: Vec<String>,
+    pub servers: Vec<String>,
+    pub enabled: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -202,6 +229,7 @@ fn netbird_status(component: &mut Component, path: &Path) -> Result<(), String> 
         .collect();
     component.networks.sort_unstable();
     component.networks.dedup();
+    component.dns_groups = netbird_dns(&data);
     if let (Some(connected), Some(total)) = (
         data["peers"]["connected"].as_u64(),
         data["peers"]["total"].as_u64(),
@@ -209,6 +237,97 @@ fn netbird_status(component: &mut Component, path: &Path) -> Result<(), String> 
         component.peer_summary = Some(format!("{connected} of {total} peers connected"));
     }
     Ok(())
+}
+
+fn netbird_dns(data: &Value) -> Option<Vec<DnsGroup>> {
+    let groups = data["dnsServers"].as_array()?;
+    Some(
+        groups
+            .iter()
+            .filter_map(|value| {
+                let mut group: DnsGroup = serde_json::from_value(value.clone()).ok()?;
+                group
+                    .domains
+                    .retain(|domain| domain == "." || valid_domain(domain));
+                group.servers.retain(|server| {
+                    server.parse::<std::net::SocketAddr>().is_ok()
+                        || server.parse::<std::net::IpAddr>().is_ok()
+                });
+                (!group.servers.is_empty()).then_some(group)
+            })
+            .collect(),
+    )
+}
+
+fn valid_domain(value: &str) -> bool {
+    let value = value.strip_prefix("*.").unwrap_or(value);
+    let value = value.strip_suffix('.').unwrap_or(value);
+    !value.is_empty()
+        && value.len() <= 253
+        && value.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+}
+
+fn warp_policies(settings: &str) -> (Option<SplitTunnel>, Option<Vec<String>>) {
+    enum Section {
+        Split,
+        Fallback,
+    }
+    let mut split = None;
+    let mut fallback = None;
+    let mut section = None;
+    for raw in settings.lines() {
+        let line = raw.trim();
+        let heading = line
+            .strip_prefix('(')
+            .and_then(|line| line.split_once(')'))
+            .map_or(line, |(_, value)| value.trim_start());
+        let mode = [
+            ("Include mode, with hosts/ips:", SplitTunnelMode::Include),
+            ("Exclude mode, with hosts/ips:", SplitTunnelMode::Exclude),
+        ]
+        .into_iter()
+        .find_map(|(label, mode)| heading.starts_with(label).then_some(mode));
+        if let Some(mode) = mode {
+            split = Some(SplitTunnel {
+                mode,
+                entries: Vec::new(),
+            });
+            section = Some(Section::Split);
+        } else if heading.starts_with("Fallback domains:") {
+            fallback = Some(Vec::new());
+            section = Some(Section::Fallback);
+        } else if line.is_empty() || line == "..." {
+            continue;
+        } else if raw.starts_with(char::is_whitespace) && !line.starts_with('(') {
+            let entry = line.split_once(" (").map_or(line, |(value, _)| value);
+            match section {
+                Some(Section::Split)
+                    if valid_domain(entry)
+                        || entry.parse::<ipnet::IpNet>().is_ok()
+                        || entry.parse::<std::net::IpAddr>().is_ok() =>
+                {
+                    if let Some(policy) = &mut split {
+                        policy.entries.push(entry.to_owned());
+                    }
+                }
+                Some(Section::Fallback) if valid_domain(entry) => {
+                    if let Some(domains) = &mut fallback {
+                        domains.push(entry.to_owned());
+                    }
+                }
+                _ => section = None,
+            }
+        } else {
+            section = None;
+        }
+    }
+    (split, fallback)
 }
 
 fn warp_mode(settings: &str) -> Option<&'static str> {
@@ -246,7 +365,11 @@ fn warp_status(component: &mut Component, path: &Path, issues: &mut Vec<String>)
     match run(path, &["settings"]) {
         Ok(settings) => {
             component.mode = warp_mode(&settings).map(str::to_owned);
-            if component.mode.is_some() {
+            (component.split_tunnel, component.fallback_domains) = warp_policies(&settings);
+            if component.mode.is_some()
+                || component.split_tunnel.is_some()
+                || component.fallback_domains.is_some()
+            {
                 component.sources.push("WARP CLI settings".into());
             }
         }
@@ -270,6 +393,51 @@ mod tests {
             Some("Local proxy")
         );
         assert_eq!(warp_mode("Mode: FutureMode"), None);
+    }
+
+    #[test]
+    fn reads_only_known_warp_sections_and_keeps_ipv6() {
+        let (split, fallback) = warp_policies(
+            "(network policy) Exclude mode, with hosts/ips:\n  192.0.2.0/24 (office)\n  2001:db8::/48\n  *.lab.example\n\n(network policy) Fallback domains:\n  intranet\n(network policy) Organization: private-name\n  hidden",
+        );
+        assert_eq!(
+            split,
+            Some(SplitTunnel {
+                mode: SplitTunnelMode::Exclude,
+                entries: vec![
+                    "192.0.2.0/24".into(),
+                    "2001:db8::/48".into(),
+                    "*.lab.example".into()
+                ],
+            })
+        );
+        assert_eq!(fallback, Some(vec!["intranet".into()]));
+        let (split, fallback) = warp_policies(
+            "(network policy) Include mode, with hosts/ips:\n(network policy) Mode: Warp",
+        );
+        assert_eq!(split.unwrap().mode, SplitTunnelMode::Include);
+        assert!(fallback.is_none());
+        assert_eq!(warp_policies("Mode: DnsOverHttps"), (None, None));
+        let (_, fallback) = warp_policies(
+            "Fallback domains:\n  internal.example\n  Organization name: should-not-be-collected",
+        );
+        assert_eq!(fallback, Some(vec!["internal.example".into()]));
+    }
+
+    #[test]
+    fn netbird_dns_uses_only_domain_and_endpoint_fields() {
+        let data = serde_json::json!({ "dnsServers": [{
+            "domains": [".", "home.example"],
+            "servers": ["[2001:db8::53]:53", "192.0.2.53:53"],
+            "enabled": true,
+            "error": "sensitive value"
+        }]});
+        let groups = netbird_dns(&data).unwrap();
+        assert_eq!(groups[0].servers, ["[2001:db8::53]:53", "192.0.2.53:53"]);
+        assert_eq!(groups[0].domains, [".", "home.example"]);
+        assert!(!serde_json::to_string(&groups)
+            .unwrap()
+            .contains("sensitive value"));
     }
 }
 
@@ -327,6 +495,9 @@ fn vendor(
         peer_summary: None,
         interfaces,
         sources: Vec::new(),
+        split_tunnel: None,
+        fallback_domains: None,
+        dns_groups: None,
     };
     if service_state.is_some() {
         component

@@ -4,12 +4,15 @@ Use an ordinary Windows user account on Windows 11 x64. For VPN-specific scenari
 
 The local 0.1.0 preview was exercised with both services running, NetBird 0.79.0 idle, and WARP disconnected in Traffic and DNS mode. The packaged app distinguished service state from client connection state, looked up a real Windows route, connected to a local TCP listener, and saved, reopened, and deleted a test report. The three browser cases are simulations. Connected coexistence with a private service remains to be verified.
 
+The packaged inspector also matched the installed WARP client's split tunnel and DNS fallback entries and masked them in its export preview. NetBird DNS groups were verified with simulated status because the idle client reported none.
+
 | Scenario | Expected result |
 | --- | --- |
 | Neither client installed | The map shows Windows route and DNS evidence. |
 | NetBird connected, GUI closed | NetBird remains visible with the running service and separately reported connection state. |
 | NetBird daemon running but idle | The UI does not equate the running daemon with a connected tunnel. |
 | WARP DNS-only mode | The inspector identifies DNS-only mode when reported and avoids claiming it carries general IP traffic. |
+| Client-reported policies | Compare the component inspector with `warp-cli settings` and `netbird status --json`. WARP split tunnel rules and fallback domains appear separately from NetBird DNS groups. A shared report preserves the policy types while masking the addresses and names. |
 | NetBird and WARP working together | Both are visible, with no conflict inferred from coexistence. |
 | Matching subnet on two interfaces | Select a known address and compare RouteDoctor with `Find-NetRoute -RemoteIPAddress <address>`. Check the reported prefix and interface metric. |
 | More-specific route with a higher metric | The Windows selection controls the outcome. Compare both prefixes and the combined metrics. |

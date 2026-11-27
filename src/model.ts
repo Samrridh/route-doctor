@@ -3,6 +3,9 @@ export type Route = { interfaceIndex: number; prefix: string; nextHop: string | 
 export type Component = {
   id: string; name: string; service: string; status: string; mode: string | null;
   networks: string[]; peerSummary: string | null; interfaces: number[]; sources: string[];
+  splitTunnel?: { mode: 'include' | 'exclude'; entries: string[] };
+  fallbackDomains?: string[];
+  dnsGroups?: { domains: string[]; servers: string[]; enabled: boolean }[];
 };
 export type DnsPolicy = { namespace: string; servers: string[] };
 export const evidenceSections = ['components', 'adapters', 'routes', 'policies', 'resolvers'] as const;
@@ -124,7 +127,9 @@ const dnsSample: Report = {
   ...sample, expected: null,
   snapshot: {
     ...sample.snapshot,
-    components: sample.snapshot.components.map((c) => c.id === 'warp' ? { ...c, mode: 'DNS only' } : c),
+    components: sample.snapshot.components.map((c) => c.id === 'warp'
+      ? { ...c, mode: 'DNS only', fallbackDomains: ['printer.home.example'] }
+      : { ...c, dnsGroups: [{ domains: ['home.example'], servers: ['100.64.0.10:53'], enabled: true }] }),
     routes: [wifiRoute, netbirdRoute],
     policies: [{ namespace: '.home.example', servers: ['127.0.2.2'] }],
   },

@@ -49,6 +49,17 @@ export function parseReport(value: unknown): Report {
       report.snapshot.components.some((c) => !['netbird', 'warp'].includes(c.id) || !unique(c.interfaces))) {
     throw new Error('Report contains invalid or duplicate component identifiers.');
   }
+  for (const component of report.snapshot.components) {
+    const policies: Record<string, Guard> = {
+      splitTunnel: record({ mode: (mode) => mode === 'include' || mode === 'exclude', entries: strings }),
+      fallbackDomains: strings,
+      dnsGroups: list(record({ domains: strings, servers: strings, enabled: bool })),
+    };
+    if (Object.entries(policies).some(([key, check]) => Object.hasOwn(component, key)
+        && !check(component[key as keyof typeof component]))) {
+      throw new Error('Report contains invalid client policy evidence.');
+    }
+  }
   return report;
 }
 
@@ -69,6 +80,7 @@ export function redact(report: Report): Report {
   const address = labels('Address');
   const prefix = labels('Prefix');
   const namespace = labels('DNS namespace');
+  const tunnelEntry = labels('Tunnel entry');
   const anchor = report.snapshot.time;
   const base = Date.UTC(2000, 0, 1);
   const time = (value: number) => Math.max(0, base + Math.round((value - anchor) / 1000) * 1000);
@@ -93,6 +105,12 @@ export function redact(report: Report): Report {
         status: allow(c.status, ['Connected', 'Connecting', 'Disconnected', 'Sign-in required', 'Unknown'])!,
         mode: allow(c.mode, ['Traffic and DNS', 'DNS only', 'Traffic only', 'Local proxy', 'Posture only']),
         interfaces: [...c.interfaces], networks: c.networks.map(network), peerSummary: null, sources: [],
+        ...(c.splitTunnel && { splitTunnel: { mode: c.splitTunnel.mode, entries: c.splitTunnel.entries.map(tunnelEntry) } }),
+        ...(c.fallbackDomains && { fallbackDomains: c.fallbackDomains.map(namespace) }),
+        ...(c.dnsGroups && { dnsGroups: c.dnsGroups.map((group) => ({
+          domains: group.domains.map((domain) => domain === '.' ? '.' : namespace(domain)),
+          servers: group.servers.map(address), enabled: group.enabled,
+        })) }),
       })),
       routes: report.snapshot.routes.map(route),
       policies: report.snapshot.policies.map((p) => ({ namespace: namespace(p.namespace), servers: p.servers.map(address) })),

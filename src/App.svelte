@@ -294,6 +294,35 @@
             {#if component.networks.length}<h3>Client-reported networks</h3>
               {#each component.networks as network}<span class="token mono">{network}</span>{/each}
             {/if}
+            {#if component.splitTunnel || component.fallbackDomains?.length || component.dnsGroups?.length}
+              <details>
+                <summary>Client routing and DNS policies</summary>
+                <p class="muted">Reported by the client. Check the Windows route lookup for the selected destination.</p>
+                {#if component.splitTunnel}
+                  <h3>Split tunnel · {component.splitTunnel.mode === 'include' ? 'Include' : 'Exclude'}</h3>
+                  {#if component.mode === 'DNS only' || component.mode === 'Posture only'}
+                    <p class="muted">The reported client mode does not tunnel this PC’s general IP traffic.</p>
+                  {/if}
+                  {#each component.splitTunnel.entries as entry}
+                    <span class="token mono">{entry}</span>
+                  {:else}<p class="muted">No entries reported.</p>{/each}
+                {/if}
+                {#if component.fallbackDomains?.length}
+                  <h3>DNS fallback domains</h3>
+                  {#each component.fallbackDomains as domain}<span class="token mono">{domain}</span>{/each}
+                {/if}
+                {#if component.dnsGroups?.length}
+                  <h3>NetBird DNS groups</h3>
+                  {#each component.dnsGroups as group}
+                    <div class="fact">
+                      <div><strong>{group.domains.map((domain) => domain === '.' ? 'Default namespace' : domain).join(', ') || 'Namespace not reported'}</strong>
+                        <small>{group.servers.join(', ')}</small></div>
+                      <span>{group.enabled ? 'Enabled' : 'Disabled'}</span>
+                    </div>
+                  {/each}
+                {/if}
+              </details>
+            {/if}
             <h3>Associated Windows routes</h3>
             <p class="muted">Association is inferred from adapter names. Route entries show configured paths.</p>
             {#if component.status === 'Disconnected' && currentSnapshot.routes.some((r) => component?.interfaces.includes(r.interfaceIndex) && r.nextHop)}

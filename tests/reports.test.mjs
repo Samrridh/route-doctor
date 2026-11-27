@@ -57,3 +57,19 @@ test('a failed collector is not a network change, while an observed empty result
   assert.deepEqual(parseReport(report).snapshot.unavailable, missing.unavailable);
   assert.throws(() => parseReport({ ...report, snapshot: { ...missing, unavailable: [null] } }), /collector coverage/);
 });
+
+test('client policy details reopen when redacted and reject malformed report data', () => {
+  const original = structuredClone(sample);
+  original.snapshot.components[0].dnsGroups = [
+    { domains: ['.', 'private.home.example'], servers: ['172.16.40.53:53'], enabled: true },
+  ];
+  original.snapshot.components[1].splitTunnel = { mode: 'exclude', entries: ['172.16.40.0/24', '*.private.home.example'] };
+  original.snapshot.components[1].fallbackDomains = ['private.home.example'];
+  const shared = parseReport(redact(parseReport(original)));
+  assert.equal(shared.snapshot.components[1].splitTunnel.mode, 'exclude');
+  assert.deepEqual(shared.snapshot.components[0].dnsGroups[0].domains, ['.', 'DNS namespace 1']);
+  assert.ok(!JSON.stringify(shared).includes('private.home.example'));
+  assert.ok(!JSON.stringify(shared).includes('172.16.40'));
+  original.snapshot.components[1].splitTunnel.entries = null;
+  assert.throws(() => parseReport(original), /client policy evidence/);
+});
