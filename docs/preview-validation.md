@@ -13,6 +13,7 @@ The packaged inspector also matched the installed WARP client's split tunnel and
 | NetBird daemon running but idle | The UI does not equate the running daemon with a connected tunnel. |
 | WARP DNS-only mode | The inspector identifies DNS-only mode when reported and avoids claiming it carries general IP traffic. |
 | Client-reported policies | Compare the component inspector with `warp-cli settings` and `netbird status --json`. WARP split tunnel rules and fallback domains appear separately from NetBird DNS groups. A shared report preserves the policy types while masking the addresses and names. |
+| Windows adapter addresses | Select an active adapter and verify its assigned IPv4 and IPv6 addresses. Export a redacted report and confirm that the addresses became aliases. The packaged app passed this check locally. The connected NetBird address match is covered by fixtures here. |
 | NetBird and WARP working together | Both are visible, with no conflict inferred from coexistence. |
 | Matching subnet on two interfaces | Select a known address and compare RouteDoctor with `Find-NetRoute -RemoteIPAddress <address>`. Check the reported prefix and interface metric. |
 | More-specific route with a higher metric | The Windows selection controls the outcome. Compare both prefixes and the combined metrics. |

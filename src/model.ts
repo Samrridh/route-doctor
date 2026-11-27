@@ -1,4 +1,4 @@
-export type Adapter = { index: number; name: string; description: string; kind: string; up: boolean };
+export type Adapter = { index: number; name: string; description: string; kind: string; up: boolean; addresses?: string[] };
 export type Route = { interfaceIndex: number; prefix: string; nextHop: string | null; routeMetric: number | null; interfaceMetric: number | null };
 export type Component = {
   id: string; name: string; service: string; status: string; mode: string | null;
@@ -6,6 +6,7 @@ export type Component = {
   splitTunnel?: { mode: 'include' | 'exclude'; entries: string[] };
   fallbackDomains?: string[];
   dnsGroups?: { domains: string[]; servers: string[]; enabled: boolean }[];
+  adapterAddressMatch?: boolean;
 };
 export type DnsPolicy = { namespace: string; servers: string[] };
 export const evidenceSections = ['components', 'adapters', 'routes', 'policies', 'resolvers'] as const;
@@ -48,6 +49,13 @@ export function overlappingRoutes(item: AddressResult) {
 
 export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
   const signatures = (values: unknown[]) => values.map((v) => JSON.stringify(v)).sort().join('\n');
+  const addressCoverage = [...before.adapters, ...after.adapters].every((adapter) => adapter.addresses !== undefined);
+  const sectionsIn = (snapshot: Snapshot, key: EvidenceSection) => key === 'adapters' && !addressCoverage
+    ? snapshot.adapters.map(({ index, name, description, kind, up }) => ({ index, name, description, kind, up }))
+    : key === 'components' && !addressCoverage
+      ? snapshot.components.map(({ id, name, service, status, mode, networks, peerSummary, splitTunnel, fallbackDomains, dnsGroups }) =>
+        ({ id, name, service, status, mode, networks, peerSummary, splitTunnel, fallbackDomains, dnsGroups }))
+    : snapshot[key];
   const categories: { name: string; sections: EvidenceSection[] }[] = [
     { name: 'VPN service or client state changed', sections: ['components'] },
     { name: 'Network interfaces changed', sections: ['adapters'] },
@@ -56,7 +64,7 @@ export function changesBetween(before: Snapshot, after: Snapshot): Change[] {
   ];
   const unavailable = new Set([...(before.unavailable ?? []), ...(after.unavailable ?? [])]);
   return categories.filter(({ sections }) => sections.some((section) =>
-    !unavailable.has(section) && signatures(before[section]) !== signatures(after[section])))
+    !unavailable.has(section) && signatures(sectionsIn(before, section)) !== signatures(sectionsIn(after, section))))
     .map(({ name }) => ({ time: after.time, label: name }));
 }
 
@@ -78,8 +86,8 @@ export const sample: Report = {
         sources: ['Windows Service Control Manager', 'WARP CLI status', 'WARP CLI settings', 'Adapter name match (inferred association)'] },
     ],
     adapters: [
-      { index: 4, name: 'Wi-Fi', description: 'Physical network adapter', kind: 'Wi-Fi', up: true },
-      { index: 17, name: 'NetBird Tunnel', description: 'NetBird virtual adapter', kind: 'Tunnel', up: true },
+      { index: 4, name: 'Wi-Fi', description: 'Physical network adapter', kind: 'Wi-Fi', up: true, addresses: ['192.168.50.21/24'] },
+      { index: 17, name: 'NetBird Tunnel', description: 'NetBird virtual adapter', kind: 'Tunnel', up: true, addresses: ['100.64.0.48/16'] },
       { index: 23, name: 'Cloudflare WARP', description: 'Cloudflare virtual adapter', kind: 'Tunnel', up: true },
     ],
     routes: [wifiRoute, netbirdRoute, warpRoute],

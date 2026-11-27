@@ -41,6 +41,8 @@ pub struct Component {
     pub fallback_domains: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dns_groups: Option<Vec<DnsGroup>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub adapter_address_match: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,7 +201,11 @@ fn exe(relative: &str) -> Option<PathBuf> {
         .find(|path| path.is_absolute() && path.is_file())
 }
 
-fn netbird_status(component: &mut Component, path: &Path) -> Result<(), String> {
+fn netbird_status(
+    component: &mut Component,
+    path: &Path,
+    adapters: &[Adapter],
+) -> Result<(), String> {
     let raw = run(path, &["status", "--json"])?;
     let data: Value = serde_json::from_str(&raw).map_err(|_| "Status JSON could not be read")?;
     component.sources.push("NetBird CLI status".into());
@@ -211,6 +217,18 @@ fn netbird_status(component: &mut Component, path: &Path) -> Result<(), String> 
         _ => "Unknown",
     }
     .into();
+    if component.status == "Connected" {
+        if let Some(index) = netbird_interface(&data, adapters) {
+            component.interfaces = vec![index];
+            component.adapter_address_match = true;
+            component
+                .sources
+                .retain(|source| !source.starts_with("Adapter name or description"));
+            component
+                .sources
+                .push("NetBird address matches a unique Windows adapter".into());
+        }
+    }
     component.networks = data["networks"]
         .as_array()
         .into_iter()
@@ -237,6 +255,26 @@ fn netbird_status(component: &mut Component, path: &Path) -> Result<(), String> 
         component.peer_summary = Some(format!("{connected} of {total} peers connected"));
     }
     Ok(())
+}
+
+fn netbird_interface(status: &Value, adapters: &[Adapter]) -> Option<u32> {
+    let parse_ip = |value: &str| value.split('/').next()?.parse::<std::net::IpAddr>().ok();
+    let declared: Vec<_> = ["netbirdIp", "netbirdIpv6"]
+        .into_iter()
+        .filter_map(|field| parse_ip(status[field].as_str()?))
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .collect();
+    let mut matches = adapters.iter().filter(|adapter| {
+        adapter.up
+            && adapter.addresses.as_ref().is_some_and(|addresses| {
+                addresses
+                    .iter()
+                    .filter_map(|address| parse_ip(address))
+                    .any(|ip| declared.contains(&ip))
+            })
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first.index)
 }
 
 fn netbird_dns(data: &Value) -> Option<Vec<DnsGroup>> {
@@ -439,6 +477,31 @@ mod tests {
             .unwrap()
             .contains("sensitive value"));
     }
+
+    #[test]
+    fn netbird_address_match_requires_one_active_adapter() {
+        let mut adapter = Adapter {
+            index: 17,
+            name: "Renamed VPN".into(),
+            description: String::new(),
+            kind: "Tunnel".into(),
+            up: true,
+            addresses: Some(vec!["100.64.0.48/16".into()]),
+        };
+        let status = serde_json::json!({"netbirdIp":"100.64.0.48/32"});
+        assert_eq!(
+            netbird_interface(&status, std::slice::from_ref(&adapter)),
+            Some(17)
+        );
+        let mut duplicate = adapter.clone();
+        duplicate.index = 19;
+        assert_eq!(
+            netbird_interface(&status, &[adapter.clone(), duplicate]),
+            None
+        );
+        adapter.up = false;
+        assert_eq!(netbird_interface(&status, &[adapter]), None);
+    }
 }
 
 fn vendor(
@@ -498,6 +561,7 @@ fn vendor(
         split_tunnel: None,
         fallback_domains: None,
         dns_groups: None,
+        adapter_address_match: false,
     };
     if service_state.is_some() {
         component
@@ -516,7 +580,7 @@ fn vendor(
     }
     if let Some(path) = path.filter(|_| service_state != Some("Stopped")) {
         if id == "netbird" {
-            if let Err(e) = netbird_status(&mut component, &path) {
+            if let Err(e) = netbird_status(&mut component, &path, adapters) {
                 issues.push(format!("NetBird client status: {e}"));
             }
         } else {
@@ -530,11 +594,23 @@ pub fn snapshot() -> Snapshot {
     let dns_worker = thread::spawn(dns);
     let mut issues = Vec::new();
     let mut unavailable = Vec::new();
-    let adapters = network::adapters().unwrap_or_else(|error| {
+    let mut adapters = network::adapters().unwrap_or_else(|error| {
         issues.push(error);
         unavailable.push(Evidence::Adapters);
         Vec::new()
     });
+    if !adapters.is_empty() {
+        match network::unicast_addresses() {
+            Ok(mut addresses) => {
+                for adapter in &mut adapters {
+                    adapter.addresses = Some(addresses.remove(&adapter.index).unwrap_or_default());
+                }
+            }
+            Err(error) => {
+                issues.push(error);
+            }
+        }
+    }
     let mut routes = network::routes().unwrap_or_else(|error| {
         issues.push(error);
         unavailable.push(Evidence::Routes);

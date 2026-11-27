@@ -54,11 +54,15 @@ export function parseReport(value: unknown): Report {
       splitTunnel: record({ mode: (mode) => mode === 'include' || mode === 'exclude', entries: strings }),
       fallbackDomains: strings,
       dnsGroups: list(record({ domains: strings, servers: strings, enabled: bool })),
+      adapterAddressMatch: bool,
     };
     if (Object.entries(policies).some(([key, check]) => Object.hasOwn(component, key)
         && !check(component[key as keyof typeof component]))) {
       throw new Error('Report contains invalid client policy evidence.');
     }
+  }
+  if (report.snapshot.adapters.some((adapter) => Object.hasOwn(adapter, 'addresses') && !strings(adapter.addresses))) {
+    throw new Error('Report contains invalid adapter addresses.');
   }
   return report;
 }
@@ -85,7 +89,12 @@ export function redact(report: Report): Report {
   const base = Date.UTC(2000, 0, 1);
   const time = (value: number) => Math.max(0, base + Math.round((value - anchor) / 1000) * 1000);
   const ip = (value: string | null) => value === null ? null : address(value);
-  const network = (value: string) => prefix(value) + (value.includes('/') ? '/' + value.split('/').at(-1)!.replace(/[^0-9]/g, '') : '');
+  const prefixLength = (value: string) => {
+    const suffix = /\/(0|[1-9]\d{0,2})$/.exec(value)?.[1];
+    return suffix !== undefined && Number(suffix) <= 128 ? '/' + suffix : '';
+  };
+  const network = (value: string) => prefix(value) + prefixLength(value);
+  const adapterAddress = (value: string) => address(value.split('/')[0]) + prefixLength(value);
   const route = (value: Route): Route => ({
     interfaceIndex: value.interfaceIndex, prefix: network(value.prefix), nextHop: ip(value.nextHop),
     routeMetric: value.routeMetric, interfaceMetric: value.interfaceMetric,
@@ -95,9 +104,10 @@ export function redact(report: Report): Report {
     version: 1, sample: report.sample, redacted: true, expected: report.expected,
     snapshot: {
       time: time(anchor),
-      adapters: report.snapshot.adapters.map(({ index, up, kind }, i) => ({
+      adapters: report.snapshot.adapters.map(({ index, up, kind, addresses }, i) => ({
         index, up, kind: allow(kind, ['Wi-Fi', 'Tunnel', 'Ethernet', 'Loopback', 'PPP', 'Network interface'])!,
         name: 'Interface ' + (i + 1), description: '',
+        ...(addresses && { addresses: addresses.map(adapterAddress) }),
       })),
       components: report.snapshot.components.map((c) => ({
         id: c.id, name: c.id === 'netbird' ? 'NetBird' : 'Cloudflare WARP',
@@ -105,6 +115,7 @@ export function redact(report: Report): Report {
         status: allow(c.status, ['Connected', 'Connecting', 'Disconnected', 'Sign-in required', 'Unknown'])!,
         mode: allow(c.mode, ['Traffic and DNS', 'DNS only', 'Traffic only', 'Local proxy', 'Posture only']),
         interfaces: [...c.interfaces], networks: c.networks.map(network), peerSummary: null, sources: [],
+        ...(c.adapterAddressMatch && { adapterAddressMatch: true }),
         ...(c.splitTunnel && { splitTunnel: { mode: c.splitTunnel.mode, entries: c.splitTunnel.entries.map(tunnelEntry) } }),
         ...(c.fallbackDomains && { fallbackDomains: c.fallbackDomains.map(namespace) }),
         ...(c.dnsGroups && { dnsGroups: c.dnsGroups.map((group) => ({

@@ -5,7 +5,7 @@ use std::{
     ptr, slice,
 };
 use windows_sys::Win32::{
-    Foundation::{GetLastError, ERROR_SERVICE_DOES_NOT_EXIST},
+    Foundation::{GetLastError, ERROR_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST},
     NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
     Networking::WinSock::*,
     System::Services::*,
@@ -19,6 +19,8 @@ pub struct Adapter {
     pub description: String,
     pub kind: String,
     pub up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<Vec<String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,6 +84,7 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
             }
             .into(),
             up: row.OperStatus == IfOperStatusUp,
+            addresses: None,
         })
         .collect();
     adapters.sort_by_key(|adapter| (!adapter.up, adapter.index));
@@ -97,6 +100,40 @@ fn address(socket: &SOCKADDR_INET) -> Option<IpAddr> {
             _ => None,
         }
     }
+}
+
+pub fn unicast_addresses() -> Result<HashMap<u32, Vec<String>>, String> {
+    let mut table = MibBuffer::<MIB_UNICASTIPADDRESS_TABLE>(ptr::null_mut());
+    let code = unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut table.0) };
+    let mut addresses: HashMap<u32, Vec<String>> = HashMap::new();
+    if code == ERROR_NOT_FOUND {
+        return Ok(addresses);
+    }
+    if code != 0 || table.0.is_null() {
+        return Err(format!(
+            "Windows adapter addresses unavailable (error {code})"
+        ));
+    }
+    // Windows provides NumEntries initialized entries with the SDK row alignment.
+    let rows = unsafe {
+        slice::from_raw_parts(
+            ptr::addr_of!((*table.0).Table).cast::<MIB_UNICASTIPADDRESS_ROW>(),
+            (*table.0).NumEntries as usize,
+        )
+    };
+    for row in rows {
+        if let Some(ip) = address(&row.Address) {
+            addresses
+                .entry(row.InterfaceIndex)
+                .or_default()
+                .push(format!("{ip}/{}", row.OnLinkPrefixLength));
+        }
+    }
+    for entries in addresses.values_mut() {
+        entries.sort_unstable();
+        entries.dedup();
+    }
+    Ok(addresses)
 }
 
 fn socket_address(addr: IpAddr, scope: u32) -> SOCKADDR_INET {

@@ -323,8 +323,14 @@
                 {/if}
               </details>
             {/if}
+            {#each currentSnapshot.adapters.filter((item) => component?.interfaces.includes(item.index) && item.addresses?.length) as related (related.index)}
+              <h3>Windows IP addresses · {related.name}</h3>
+              {#each related.addresses ?? [] as address}<span class="token mono">{address}</span>{/each}
+            {/each}
             <h3>Associated Windows routes</h3>
-            <p class="muted">Association is inferred from adapter names. Route entries show configured paths.</p>
+            <p class="muted">{component.adapterAddressMatch
+              ? 'The address reported by NetBird matches a unique active Windows adapter.'
+              : 'Association is inferred from adapter names. Route entries show configured paths.'}</p>
             {#if component.status === 'Disconnected' && currentSnapshot.routes.some((r) => component?.interfaces.includes(r.interfaceIndex) && r.nextHop)}
               <div class="notice"><b>Routes remain while the client reports disconnected</b><p>Check whether Windows selects one of these routes for the affected destination.</p></div>
             {/if}
@@ -343,6 +349,9 @@
             <div class="fact"><span>Interface type</span><strong>{adapter.kind}</strong></div>
             <div class="fact"><span>Link state</span><strong>{adapter.up ? 'Up' : 'Down'}</strong></div>
             <p class="muted">{adapter.description}</p>
+            <h3>Windows IP addresses</h3>
+            {#each adapter.addresses ?? [] as address}<span class="token mono">{address}</span>
+            {:else}<p class="muted">{adapter.addresses ? 'No assigned IP addresses.' : 'Address evidence unavailable.'}</p>{/each}
             <h3>Configured routes</h3>
             <RouteList routes={currentSnapshot.routes.filter((r) => r.interfaceIndex === adapter?.index)} adapters={currentSnapshot.adapters} />
           {:else if selected === 'dns'}

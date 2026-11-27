@@ -73,3 +73,23 @@ test('client policy details reopen when redacted and reject malformed report dat
   original.snapshot.components[1].splitTunnel.entries = null;
   assert.throws(() => parseReport(original), /client policy evidence/);
 });
+
+test('adapter addresses share aliases with source addresses and reject arbitrary prefix suffixes', () => {
+  const original = structuredClone(sample);
+  original.snapshot.routes[0].prefix = '192.0.2.0/contact-5550167';
+  const shared = parseReport(redact(parseReport(original)));
+  assert.ok(!JSON.stringify(shared).includes('5550167'));
+  assert.ok(!JSON.stringify(shared).includes('100.64.0.48'));
+  assert.equal(shared.snapshot.adapters[0].addresses[0],
+    shared.inspection.addresses[0].source + '/24');
+  assert.ok(!shared.snapshot.routes[0].prefix.includes('/'));
+  const before = original.snapshot;
+  const missing = { ...before, adapters: before.adapters.map(({ addresses, ...adapter }) => adapter) };
+  assert.deepEqual(changesBetween(before, missing), []);
+  const observed = { ...before, adapters: before.adapters.map((adapter) => ({
+    ...adapter, addresses: adapter.addresses ?? [],
+  })) };
+  const changed = { ...observed, adapters: observed.adapters.map((adapter, index) =>
+    index === 0 ? { ...adapter, addresses: ['192.0.2.21/24'] } : adapter) };
+  assert.deepEqual(changesBetween(observed, changed).map(({ label }) => label), ['Network interfaces changed']);
+});

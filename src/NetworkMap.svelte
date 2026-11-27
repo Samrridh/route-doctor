@@ -81,7 +81,7 @@
   <div class="legend">
     <span><i></i> Windows routes</span>
     <span><i class="dns"></i> Configured DNS</span>
-    <span><i class="association-key"></i> Inferred adapter</span>
+    <span><i class="association-key"></i> Adapter association</span>
     {#if inspection}<span><i class="selected-key"></i> Route lookup</span>{/if}
   </div>
 </div>
