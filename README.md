@@ -6,7 +6,7 @@
 
 RouteDoctor brings Windows routing, DNS, Cloudflare WARP, and NetBird into one read-only network explorer. Inspect a hostname, IP address, or URL to see the selected interface and matching route. Pin a result before changing your setup, then compare the same destination afterward.
 
-[Download for Windows](../../releases/latest) · [Run from source](#run-from-source) · [Contributing](CONTRIBUTING.md)
+[Download for Windows](https://github.com/Samrridh/route-doctor/releases) · [Run from source](#run-from-source) · [Contributing](CONTRIBUTING.md)
 
 ## What you can do
 
